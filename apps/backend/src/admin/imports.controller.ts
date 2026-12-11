@@ -15,7 +15,7 @@ import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import type { Request } from 'express';
 import { DataSource } from 'typeorm';
 import { DatasetVersionsService } from '../datasets/dataset-versions.service.js';
-import { IMPORT_JOB_OPTIONS, type ImportJobData } from '../datasets/import-queue.js';
+import { IMPORT_JOB_OPTIONS, MANUAL_IMPORT_JOB_OPTIONS, type ImportJobData } from '../datasets/import-queue.js';
 import { Scope, Surface } from '../http/surface.decorator.js';
 import { ImportQueueHolder } from './admin-api.tokens.js';
 import { actorOf, assertDataset, mapErrors } from './admin-http.js';
@@ -83,7 +83,8 @@ export class ImportsController {
     const data: ImportJobData = { dataset: 'scuole', trigger: 'manual' };
     let jobId: string | null;
     try {
-      jobId = (await this.queue.get().add('import', data, IMPORT_JOB_OPTIONS)).id ?? null;
+      // Id deterministico: con un import manuale gia' in coda BullMQ restituisce quello.
+      jobId = (await this.queue.get().add('import', data, { ...IMPORT_JOB_OPTIONS, ...MANUAL_IMPORT_JOB_OPTIONS })).id ?? null;
     } catch (err) {
       this.logger.error(`import manuale non accodato: ${err instanceof Error ? err.message : String(err)}`);
       throw new ServiceUnavailableException({ errore: 'coda di import non raggiungibile, riprovare piu\' tardi' });

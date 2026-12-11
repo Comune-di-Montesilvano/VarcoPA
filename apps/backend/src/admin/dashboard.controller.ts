@@ -22,8 +22,10 @@ export interface DashboardView {
   datasets: DatasetStatus[];
   /** Client legacy distinti (origine, referer, IP troncato) negli ultimi 7 giorni. */
   legacyCallers7d: number;
-  /** Chiamate non autorizzate (somma dei contatori, escluse le legacy) negli ultimi 7 giorni. */
+  /** Chiamate non autorizzate a public/private (somma dei contatori, escluse le legacy) negli ultimi 7 giorni. */
   unknownAccess7d: number;
+  /** Richieste rifiutate sul listener admin (somma dei contatori) negli ultimi 7 giorni. */
+  adminRejected7d: number;
   accessMode: AccessMode;
 }
 
@@ -81,9 +83,11 @@ export class DashboardController {
         `select
            (select count(*) from (select distinct origin, referer, ip_trunc from access_observations
               where kind = 'legacy' and day >= $1::date) d)::int as legacy,
-           (select coalesce(sum(count), 0) from access_observations where kind <> 'legacy' and day >= $1::date)::text as unknown`,
+           (select coalesce(sum(count), 0) from access_observations
+              where surface <> 'admin' and kind <> 'legacy' and day >= $1::date)::text as unknown,
+           (select coalesce(sum(count), 0) from access_observations where surface = 'admin' and day >= $1::date)::text as admin`,
         [windowStart(WINDOW_DAYS)],
-      ) as Promise<{ legacy: number; unknown: string }[]>,
+      ) as Promise<{ legacy: number; unknown: string; admin: string }[]>,
       readAccessMode(this.settings),
       staleDays(this.settings),
     ]);
@@ -106,6 +110,7 @@ export class DashboardController {
       }),
       legacyCallers7d: counters[0]?.legacy ?? 0,
       unknownAccess7d: Number(counters[0]?.unknown ?? 0),
+      adminRejected7d: Number(counters[0]?.admin ?? 0),
       accessMode,
     };
   }

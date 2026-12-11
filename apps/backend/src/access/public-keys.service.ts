@@ -34,6 +34,14 @@ export class PublicKeyNotFoundError extends Error {
   }
 }
 
+/** Operazione non ammessa su una chiave revocata (Task 14 la traduce in 409). */
+export class PublicKeyRevokedError extends Error {
+  constructor() {
+    super('chiave pubblica revocata');
+    this.name = 'PublicKeyRevokedError';
+  }
+}
+
 const MAX_NAME = 100;
 const MAX_ORIGINS = 50;
 const MAX_ORIGIN_LENGTH = 255;
@@ -148,9 +156,13 @@ export class PublicKeysService {
    */
   async reveal(id: string, actor: string): Promise<string> {
     return this.ds.transaction(async (m) => {
-      const rows = (await m.query('select secret_enc from public_keys where id = $1', [id])) as { secret_enc: string }[];
+      const rows = (await m.query('select secret_enc, status from public_keys where id = $1', [id])) as {
+        secret_enc: string;
+        status: string;
+      }[];
       const row = rows[0];
       if (!row) throw new PublicKeyNotFoundError();
+      if (row.status !== 'active') throw new PublicKeyRevokedError();
       const token = formatPublicKey(id, this.secretBox.decrypt(row.secret_enc, secretContext(id)));
       await this.audit(m, actor, 'public_key.reveal', id, null, null);
       return token;
@@ -177,6 +189,32 @@ export class PublicKeysService {
       return after;
     });
     await this.notify();
+    return record;
+  }
+
+  /**
+   * Aggiunge un'origine a una chiave attiva (azione "censisci" dei client
+   * legacy): lock della riga, aggiunta solo se manca, audit della modifica
+   * (`public_key.update`, se cambia) e dell'azione (`reason`) nella stessa
+   * transazione; `access:changed` dopo il commit, solo se cambia. Enroll
+   * concorrenti sulla stessa chiave non perdono origini.
+   */
+  async addOrigin(id: string, origin: string, actor: string, reason = 'legacy.enroll'): Promise<PublicKeyRecord> {
+    const canonical = normalizeOrigin(origin);
+    const { record, changed } = await this.ds.transaction(async (m) => {
+      const before = await this.lockedRecord(m, id);
+      if (before.status !== 'active') throw new PublicKeyRevokedError();
+      let after = before;
+      if (!before.origins.includes(canonical)) {
+        if (before.origins.length >= MAX_ORIGINS) throw new PublicKeyInputError(`origini: lista di max ${MAX_ORIGINS}`);
+        await m.query('update public_keys set origins = array_append(origins, $2) where id = $1', [id, canonical]);
+        after = await this.lockedRecord(m, id);
+        await this.audit(m, actor, 'public_key.update', id, before, after);
+      }
+      await this.auditLog.log({ actor, action: reason, target: id, after: { origin: canonical } }, m);
+      return { record: after, changed: after !== before };
+    });
+    if (changed) await this.notify();
     return record;
   }
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Put, Query, Req } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Inject, Put, Query, Req } from '@nestjs/common';
 import { IsIn } from 'class-validator';
 import type { Request } from 'express';
 import { DataSource } from 'typeorm';
@@ -43,8 +43,12 @@ export class AccessController {
 
   @Get('mode')
   @Scope(ADMIN_SCOPES.read)
-  async mode(): Promise<{ mode: AccessMode }> {
-    return { mode: await readAccessMode(this.settings) };
+  async mode(): Promise<{ mode: AccessMode; activeKeys: number }> {
+    const [mode, rows] = await Promise.all([
+      readAccessMode(this.settings),
+      this.ds.query(`select count(*)::int as n from public_keys where status = 'active'`) as Promise<{ n: number }[]>,
+    ]);
+    return { mode, activeKeys: rows[0]?.n ?? 0 };
   }
 
   @Put('mode')
@@ -55,6 +59,16 @@ export class AccessController {
       // Lock della riga (se esiste): modifiche concorrenti registrano un before corretto.
       const rows = (await m.query(`select value from app_settings where key = $1 for update`, [MODE_KEY])) as { value: unknown }[];
       const before = rows[0]?.value === 'enforce' ? 'enforce' : 'observe';
+      if (body.mode === 'enforce') {
+        // Senza chiavi attive la modalita' obbligatoria bloccherebbe anche il sito.
+        // FOR SHARE: una revoca concorrente (FOR UPDATE sulla riga) attende questa transazione.
+        const active = (await m.query(`select id from public_keys where status = 'active' for share`)) as unknown[];
+        if (active.length === 0) {
+          throw new ConflictException({
+            errore: 'nessuna chiave pubblica attiva: creare una chiave per il sito prima di attivare la modalita\' obbligatoria',
+          });
+        }
+      }
       await m.query(
         `insert into app_settings (key, value, encrypted, updated_by, updated_at) values ($1, $2::jsonb, false, $3, now())
          on conflict (key) do update set value = excluded.value, encrypted = false, updated_by = excluded.updated_by, updated_at = now()`,

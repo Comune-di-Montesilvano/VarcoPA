@@ -1,6 +1,6 @@
 import { ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import type { Request } from 'express';
-import { PublicKeyInputError, PublicKeyNotFoundError } from '../access/public-keys.service.js';
+import { PublicKeyInputError, PublicKeyNotFoundError, PublicKeyRevokedError } from '../access/public-keys.service.js';
 import { DatasetVersionError } from '../datasets/dataset-versions.service.js';
 import { AdminInputError, badRequest } from './admin-validation.js';
 
@@ -24,6 +24,7 @@ export function toHttpError(err: unknown): unknown {
   if (err instanceof HttpException) return err;
   if (err instanceof AdminInputError || err instanceof PublicKeyInputError) return badRequest(err.message);
   if (err instanceof PublicKeyNotFoundError) return new NotFoundException({ errore: err.message });
+  if (err instanceof PublicKeyRevokedError) return new ConflictException({ errore: err.message });
   if (err instanceof DatasetVersionError) {
     return err.kind === 'not_found' ? new NotFoundException({ errore: err.message }) : new ConflictException({ errore: err.message });
   }

@@ -90,6 +90,9 @@ export class PublicKeysController {
   update(@Param('id', KeyIdPipe) id: string, @Body() body: UpdatePublicKeyDto, @Req() req: Request): Promise<PublicKeyRecord> {
     return mapErrors(async () => {
       const origins = body.origins?.map((o) => adminKeyOrigin(o, this.cfg.nodeEnv));
+      if (body.name === undefined && body.origins === undefined && body.allowServer === undefined) {
+        throw badRequest('nessun campo da modificare (name, origins, allowServer)');
+      }
       const patch = {
         ...(body.name === undefined ? {} : { name: body.name }),
         ...(origins === undefined ? {} : { origins }),

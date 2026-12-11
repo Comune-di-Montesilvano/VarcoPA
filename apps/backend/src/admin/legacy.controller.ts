@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, NotFoundException, Post, Query, Req, Res, ConflictException } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Post, Query, Req, Res } from '@nestjs/common';
 import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import type { Request, Response } from 'express';
 import { PublicKeysService, type PublicKeyRecord } from '../access/public-keys.service.js';
@@ -63,13 +63,8 @@ export class LegacyController {
     return mapErrors(async () => {
       const origin = adminKeyOrigin(body.origin, this.cfg.nodeEnv);
       if (body.keyId !== undefined) {
-        const current = (await this.keys.list()).find((k) => k.id === body.keyId);
-        if (!current) throw new NotFoundException({ errore: 'chiave pubblica non trovata' });
-        if (current.status !== 'active') throw new ConflictException({ errore: 'chiave revocata' });
-        const record = current.origins.includes(origin)
-          ? current
-          : await this.keys.update(current.id, { origins: [...current.origins, origin] }, actor);
-        await this.audit.log({ actor, action: 'legacy.enroll', target: record.id, after: { origin } });
+        // Lock, controllo di stato, aggiunta e audit (legacy.enroll) in una transazione.
+        const record = await this.keys.addOrigin(body.keyId, origin, actor, 'legacy.enroll');
         res.status(200);
         return { record };
       }

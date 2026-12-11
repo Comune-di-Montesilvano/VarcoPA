@@ -26,3 +26,12 @@ export const IMPORT_JOB_OPTIONS = {
   removeOnComplete: { count: 100 },
   removeOnFail: { count: 100 },
 } as const;
+
+/**
+ * Import manuale: id deterministico, cosi' click ripetuti mentre un import
+ * manuale e' in coda (o in corso, o in attesa di retry) restituiscono il job
+ * esistente invece di accodarne un altro. Il job si rimuove a fine corsa
+ * (l'esito resta in import_runs), liberando l'id. BullMQ vieta ":" negli id.
+ */
+export const MANUAL_IMPORT_JOB_ID = 'manual-scuole';
+export const MANUAL_IMPORT_JOB_OPTIONS = { jobId: MANUAL_IMPORT_JOB_ID, removeOnComplete: true, removeOnFail: true } as const;

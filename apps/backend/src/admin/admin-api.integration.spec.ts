@@ -5,12 +5,18 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AccessRuntime } from '../access/access-runtime.js';
 import { dayOf } from '../access/observations.service.js';
-import { ACCESS_CHANGED_CHANNEL } from '../access/public-keys.service.js';
+import {
+  ACCESS_CHANGED_CHANNEL,
+  PublicKeyInputError,
+  PublicKeyNotFoundError,
+  PublicKeyRevokedError,
+  PublicKeysService,
+} from '../access/public-keys.service.js';
 import type { BootstrapConfig } from '../config/bootstrap-config.js';
 import { SecretBox } from '../crypto/secret-box.js';
 import { createTempDatabase } from '../database/test-db.js';
 import { ENTITIES, MIGRATIONS } from '../database/schema.list.js';
-import { IMPORT_JOB_OPTIONS, SETTINGS_CHANGED_CHANNEL } from '../datasets/import-queue.js';
+import { IMPORT_JOB_OPTIONS, MANUAL_IMPORT_JOB_ID, MANUAL_IMPORT_JOB_OPTIONS, SETTINGS_CHANGED_CHANNEL } from '../datasets/import-queue.js';
 import { createSurfaceApp } from '../http/create-surface-app.js';
 import { SharedModule } from '../shared/shared.module.js';
 import { requireTestDatabaseUrl } from '../test-support/test-database-url.js';
@@ -129,9 +135,12 @@ describe('API admin (Postgres, LDAP mock)', () => {
     added = [];
     published = [];
     const queue: AdminImportQueue = {
+      // Come BullMQ: un jobId gia' presente restituisce il job esistente.
       add: (name, data, opts) => {
+        const jobId = (opts as { jobId?: string }).jobId;
+        if (jobId !== undefined && added.some((a) => (a.opts as { jobId?: string }).jobId === jobId)) return Promise.resolve({ id: jobId });
         added.push({ name, data, opts });
-        return Promise.resolve({ id: `job-${added.length}` });
+        return Promise.resolve({ id: jobId ?? `job-${added.length}` });
       },
     };
     runtime = new AccessRuntime({
@@ -226,9 +235,19 @@ describe('API admin (Postgres, LDAP mock)', () => {
   describe('import', () => {
     it('POST run accoda il job manuale → 202 con id, audit', async () => {
       const res = await admin.post('/api/admin/imports/scuole/run').expect(202);
-      expect(res.body).toEqual({ jobId: 'job-1' });
-      expect(added).toEqual([{ name: 'import', data: { dataset: 'scuole', trigger: 'manual' }, opts: IMPORT_JOB_OPTIONS }]);
+      expect(res.body).toEqual({ jobId: MANUAL_IMPORT_JOB_ID });
+      expect(added).toEqual([
+        { name: 'import', data: { dataset: 'scuole', trigger: 'manual' }, opts: { ...IMPORT_JOB_OPTIONS, ...MANUAL_IMPORT_JOB_OPTIONS } },
+      ]);
+      expect(MANUAL_IMPORT_JOB_OPTIONS).toEqual({ jobId: 'manual-scuole', removeOnComplete: true, removeOnFail: true });
       expect(await lastAudit()).toMatchObject({ action: 'imports.run', target: 'scuole' });
+    });
+
+    it('click ripetuti: un solo job in coda, stesso id restituito (202)', async () => {
+      await admin.post('/api/admin/imports/scuole/run').expect(202);
+      const again = await admin.post('/api/admin/imports/scuole/run').expect(202);
+      expect(again.body).toEqual({ jobId: MANUAL_IMPORT_JOB_ID });
+      expect(added).toHaveLength(1);
     });
 
     it('POST run: dataset sconosciuto → 404, viewer → 403', async () => {
@@ -305,6 +324,18 @@ describe('API admin (Postgres, LDAP mock)', () => {
       await admin.get('/api/admin/public-keys/non-valido/reveal').expect(400);
     });
 
+    it('reveal di una chiave revocata → 409', async () => {
+      const { record } = await createKey();
+      await admin.post(`/api/admin/public-keys/${record.id}/revoke`).expect(204);
+      const res = await admin.get(`/api/admin/public-keys/${record.id}/reveal`).expect(409);
+      expect(res.body.errore).toMatch(/revocata/);
+    });
+
+    it('PATCH senza campi → 400', async () => {
+      const { record } = await createKey();
+      await admin.patch(`/api/admin/public-keys/${record.id}`).send({}).expect(400);
+    });
+
     it('list non contiene token né secret_enc', async () => {
       await createKey();
       const res = await viewer.get('/api/admin/public-keys').expect(200);
@@ -340,14 +371,27 @@ describe('API admin (Postgres, LDAP mock)', () => {
 
   describe('modalita\' di accesso e osservazioni', () => {
     it('GET/PUT modalita\' con audit e access:changed', async () => {
-      expect((await viewer.get('/api/admin/access/mode').expect(200)).body).toEqual({ mode: 'observe' });
+      expect((await viewer.get('/api/admin/access/mode').expect(200)).body).toEqual({ mode: 'observe', activeKeys: 0 });
+      await admin.post('/api/admin/public-keys').send({ name: 'sito', origins: [SITE], allowServer: false }).expect(201);
       await admin.put('/api/admin/access/mode').send({ mode: 'enforce' }).expect(200, { mode: 'enforce' });
-      expect((await viewer.get('/api/admin/access/mode').expect(200)).body).toEqual({ mode: 'enforce' });
+      expect((await viewer.get('/api/admin/access/mode').expect(200)).body).toEqual({ mode: 'enforce', activeKeys: 1 });
       expect(await lastAudit()).toMatchObject({ action: 'access.mode', target: 'public.accessMode', before: { mode: 'observe' }, after: { mode: 'enforce' } });
       expect(published.map((p) => p[0])).toContain(ACCESS_CHANGED_CHANNEL);
       expect(await runtime.settings.get('public.accessMode')).toBe('enforce');
       await admin.put('/api/admin/access/mode').send({ mode: 'off' }).expect(400);
       await viewer.put('/api/admin/access/mode').send({ mode: 'observe' }).expect(403);
+    });
+
+    it('enforce senza chiavi attive → 409 (il sito resterebbe bloccato); observe sempre ammesso', async () => {
+      const res = await admin.put('/api/admin/access/mode').send({ mode: 'enforce' }).expect(409);
+      expect(res.body.errore).toMatch(/chiave/);
+      expect(await runtime.settings.get('public.accessMode')).toBe('observe');
+      const { record } = (await admin.post('/api/admin/public-keys').send({ name: 'sito', origins: [SITE], allowServer: false }).expect(201)).body as {
+        record: { id: string };
+      };
+      await admin.post(`/api/admin/public-keys/${record.id}/revoke`).expect(204);
+      await admin.put('/api/admin/access/mode').send({ mode: 'enforce' }).expect(409);
+      await admin.put('/api/admin/access/mode').send({ mode: 'observe' }).expect(200);
     });
 
     it('osservazioni aggregate per giorni e filtri', async () => {
@@ -389,6 +433,57 @@ describe('API admin (Postgres, LDAP mock)', () => {
       expect(res.body.token).toBeUndefined();
       expect((await runtime.publicKeys.list()).find((k) => k.id === id)!.origins).toContain('https://altro.example');
       expect(await lastAudit()).toMatchObject({ action: 'legacy.enroll', target: id, after: { origin: 'https://altro.example' } });
+    });
+
+    it('enroll concorrenti sulla stessa chiave: nessuna origine persa', async () => {
+      const id = ((await admin.post('/api/admin/public-keys').send({ name: 'sito', origins: [SITE], allowServer: false }).expect(201)).body as {
+        record: { id: string };
+      }).record.id;
+      published = [];
+      const origins = ['https://a1.example', 'https://a2.example', 'https://a3.example', 'https://a4.example'];
+      await Promise.all(origins.map((origin) => admin.post('/api/admin/legacy/enroll').send({ origin, keyId: id }).expect(200)));
+      const key = (await runtime.publicKeys.list()).find((k) => k.id === id)!;
+      expect([...key.origins].sort()).toEqual([SITE, ...origins].sort());
+      const audits = (await ds.query(`select action from admin_audit where target = $1 and action in ('legacy.enroll', 'public_key.update')`, [id])) as unknown[];
+      expect(audits).toHaveLength(8);
+    });
+
+    it('enroll di un\'origine gia\' presente: nessuna modifica alla chiave, audit legacy.enroll', async () => {
+      const id = ((await admin.post('/api/admin/public-keys').send({ name: 'sito', origins: [SITE], allowServer: false }).expect(201)).body as {
+        record: { id: string };
+      }).record.id;
+      await admin.post('/api/admin/legacy/enroll').send({ origin: SITE, keyId: id }).expect(200);
+      expect(await ds.query(`select id from admin_audit where target = $1 and action = 'public_key.update'`, [id])).toHaveLength(0);
+      expect(await lastAudit()).toMatchObject({ action: 'legacy.enroll', target: id });
+    });
+
+    it('addOrigin: access:changed solo dopo il commit e solo se cambia', async () => {
+      const events: string[] = [];
+      const svc = new PublicKeysService(ds, new SecretBox(new Map([['k1', Buffer.alloc(32, 9)]]), 'k1'), {
+        publish: (channel) => {
+          events.push(channel);
+          return Promise.resolve(1);
+        },
+      });
+      const { record } = await svc.create({ name: 'sito', origins: [SITE], allowServer: false }, 'admin');
+      events.length = 0;
+      const updated = await svc.addOrigin(record.id, 'https://nuova.example', 'admin');
+      expect(updated.origins).toEqual([SITE, 'https://nuova.example']);
+      expect(events).toEqual([ACCESS_CHANGED_CHANNEL]);
+      await svc.addOrigin(record.id, 'https://nuova.example', 'admin');
+      expect(events).toEqual([ACCESS_CHANGED_CHANNEL]);
+      await expect(svc.addOrigin(record.id, 'https://x.example/p', 'admin')).rejects.toThrow(PublicKeyInputError);
+      await svc.revoke(record.id, 'admin');
+      await expect(svc.addOrigin(record.id, 'https://y.example', 'admin')).rejects.toThrow(PublicKeyRevokedError);
+      await expect(svc.addOrigin('AAAAAAAAAAAAAAAA', 'https://y.example', 'admin')).rejects.toThrow(PublicKeyNotFoundError);
+    });
+
+    it('enroll su chiave revocata → 409', async () => {
+      const id = ((await admin.post('/api/admin/public-keys').send({ name: 'sito', origins: [SITE], allowServer: false }).expect(201)).body as {
+        record: { id: string };
+      }).record.id;
+      await admin.post(`/api/admin/public-keys/${id}/revoke`).expect(204);
+      await admin.post('/api/admin/legacy/enroll').send({ origin: 'https://altro.example', keyId: id }).expect(409);
     });
 
     it('enroll con nome crea una chiave nuova con l\'origine', async () => {
@@ -457,6 +552,16 @@ describe('API admin (Postgres, LDAP mock)', () => {
       const res = await viewer.get('/api/admin/dashboard').expect(200);
       expect(res.body.legacyCallers7d).toBe(2);
       expect(res.body.unknownAccess7d).toBe(7);
+      expect(res.body.adminRejected7d).toBe(0);
+    });
+
+    it('rifiuti admin contati a parte (adminRejected7d), non in unknownAccess7d', async () => {
+      await insertObservation({ day: daysAgo(0), kind: 'no_key', count: 2 });
+      await insertObservation({ day: daysAgo(1), surface: 'admin', kind: 'forbidden_role', status: 403, count: 3 });
+      await insertObservation({ day: daysAgo(9), surface: 'admin', kind: 'login_failed', status: 401, count: 50 });
+      const res = await viewer.get('/api/admin/dashboard').expect(200);
+      expect(res.body.unknownAccess7d).toBe(2);
+      expect(res.body.adminRejected7d).toBe(3);
     });
 
     it('alerts.staleDays configurabile', async () => {
