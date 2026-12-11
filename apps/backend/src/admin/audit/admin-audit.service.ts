@@ -12,7 +12,7 @@ export interface AdminAuditEntry {
 }
 
 /** Nomi di campo che possono contenere segreti (confronto senza maiuscole, anche come parte del nome). */
-const SECRET_FIELD = /secret|token|password|passwd|credential/i;
+const SECRET_FIELD = /secret|token|password|passwd|credential|authorization|api[-_]?key|private[-_]?key|cookie|session[-_]?key/i;
 const MAX_DEPTH = 20;
 
 /**

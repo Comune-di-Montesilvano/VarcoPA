@@ -11,7 +11,9 @@ export type ObservationKind =
   | 'not_found'
   | 'rate_limited'
   | 'login_failed'
-  | 'legacy';
+  | 'legacy'
+  | 'forbidden_role'
+  | 'bad_request';
 
 export type AccessMode = 'observe' | 'enforce';
 

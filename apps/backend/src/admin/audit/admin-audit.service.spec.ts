@@ -22,6 +22,23 @@ describe('redactSecrets', () => {
     expect(out).toEqual({ name: 'n', nested: { keep: 1, list: [{ ok: true }] } });
   });
 
+  it('rimuove anche authorization, api key, chiavi private, cookie, session key', () => {
+    expect(
+      redactSecrets({
+        Authorization: 'Bearer x',
+        apiKey: 'a',
+        'api-key': 'b',
+        api_key: 'c',
+        privateKey: 'd',
+        private_key: 'e',
+        cookie: 'vpa_admin=x',
+        sessionKey: 'f',
+        session_key: 'g',
+        keep: 'ok',
+      }),
+    ).toEqual({ keep: 'ok' });
+  });
+
   it('valori primitivi e null invariati; riferimenti circolari interrotti', () => {
     expect(redactSecrets('x')).toBe('x');
     expect(redactSecrets(null)).toBeNull();

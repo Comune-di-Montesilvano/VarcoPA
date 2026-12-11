@@ -113,10 +113,23 @@ describe('InitialSchema', () => {
     await expect(
       ds.query(`insert into admin_sessions (id_hash, username, role, expires_at) values ('\\x02', 'u', 'root', now())`),
     ).rejects.toThrow(/check/);
-    await ds.undoLastMigration();
+    const after = MIGRATIONS.length - 1 - MIGRATIONS.findIndex((m) => m.name === 'AdminSessionsIdle1800000000002');
+    for (let i = 0; i <= after; i++) await ds.undoLastMigration();
     expect(await cols()).not.toContain('last_seen_at');
     await ds.runMigrations();
     expect(await cols()).toContain('last_seen_at');
+  });
+
+  it('access_observations: tipi admin forbidden_role e bad_request, reversibili', async () => {
+    await ds.runMigrations();
+    const ins = (kind: string) =>
+      ds.query(`insert into access_observations (surface, kind, status, day) values ('admin', $1, 403, '2026-03-03')`, [kind]);
+    await ins('forbidden_role');
+    await ins('bad_request');
+    await expect(ins('boh')).rejects.toThrow(/check/);
+    await ds.undoLastMigration();
+    await expect(ins('forbidden_role')).rejects.toThrow(/check/);
+    await ds.runMigrations();
   });
 
   it('down rimuove le tabelle', async () => {

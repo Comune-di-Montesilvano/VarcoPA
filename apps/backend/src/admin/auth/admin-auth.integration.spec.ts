@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { Controller, Get, Module, Post, Put, Req, type INestApplication } from '@nestjs/common';
 import type { Request } from 'express';
+import ldapjs from 'ldapjs';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AccessRuntime } from '../../access/access-runtime.js';
@@ -161,9 +162,10 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
       await login('admin', 'admin', 'https://evil.example').expect(403);
     });
 
-    it('body non valido → 400 { errore }', async () => {
+    it('body non valido → 400 { errore }, registrato come rifiuto admin', async () => {
       const r = await login(42, 'admin').expect(400);
       expect(r.body).toEqual({ errore: expect.any(String) });
+      expect(await lastObservation()).toMatchObject({ surface: 'admin', kind: 'bad_request', status: 400 });
       await login('admin', ['admin']).expect(400);
       await login('a'.repeat(300), 'admin').expect(400);
       await login('ad\nmin', 'admin').expect(400);
@@ -283,6 +285,16 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
       await admin.get('/api/admin/auth/me').expect(401);
     });
 
+    it('logout senza sessione valida: 204, cookie cancellato, nessun audit; Origin comunque richiesta', async () => {
+      const r = await http().post('/api/admin/auth/logout').set('Origin', ADMIN_ORIGIN).set('Cookie', `vpa_admin=${'A'.repeat(43)}`).expect(204);
+      expect(((r.headers['set-cookie'] as unknown as string[])[0] ?? '')).toMatch(/^vpa_admin=;.*Max-Age=0/);
+      await http().post('/api/admin/auth/logout').set('Origin', ADMIN_ORIGIN).expect(204);
+      expect(await ds.query('select 1 from admin_audit')).toHaveLength(0);
+      const admin = await agentAs('admin');
+      await admin.post('/api/admin/auth/logout').expect(403);
+      await admin.get('/api/admin/auth/me').expect(200);
+    });
+
     it('senza cookie, cookie ignoto o malformato → 401 { errore }', async () => {
       const r = await http().get('/api/admin/auth/me').expect(401);
       expect(r.body).toEqual({ errore: expect.any(String) });
@@ -313,6 +325,7 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
       const viewer = await agentAs('viewer');
       await viewer.post('/api/admin/test-guard').set('Origin', ADMIN_ORIGIN).send({}).expect(403);
       await viewer.put('/api/admin/test-guard').set('Origin', ADMIN_ORIGIN).send({}).expect(403);
+      expect(await lastObservation()).toMatchObject({ surface: 'admin', kind: 'forbidden_role', status: 403, path: '/api/admin/test-guard' });
     });
 
     it('admin muta con Origin admin', async () => {
@@ -334,6 +347,100 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
     it('scope sconosciuto → 403 (default deny)', async () => {
       const admin = await agentAs('admin');
       await admin.get('/api/admin/test-guard/ignoto').expect(403);
+      expect(await lastObservation()).toMatchObject({ surface: 'admin', kind: 'forbidden_role', status: 403, path: '/api/admin/test-guard/ignoto' });
+    });
+  });
+
+  describe('LDAP reale (server ldapjs in processo, ldap:// solo nei test)', () => {
+    const BASE = 'dc=comune,dc=example';
+    const SVC_DN = 'cn=svc,dc=comune,dc=example';
+    const ADMIN_GROUP = 'cn=varcopa-admin,ou=gruppi,dc=comune,dc=example';
+    const USER_DN = 'cn=mario rossi,ou=utenti,dc=comune,dc=example';
+    const PASSWORDS: Record<string, string> = { [SVC_DN]: 'svc-pass', [USER_DN]: 'giusta' };
+    const ENTRIES = [
+      {
+        dn: USER_DN,
+        // Nomi di attributo con il case di AD: filter.matches() di ldapjs li confronta esatti.
+        attributes: { objectClass: 'person', sAMAccountName: 'mario', userPrincipalName: 'mario@comune.example', memberOf: [ADMIN_GROUP] },
+      },
+    ];
+    let server: ldapjs.Server;
+    let ldapApp: INestApplication;
+    let url = '';
+    const binds: string[] = [];
+    const norm = (dn: unknown) => String(dn).replace(/,\s+/g, ',').toLowerCase();
+    const ldapLogin = (username: string, password: string) =>
+      request(ldapApp.getHttpServer())
+        .post('/api/admin/auth/login')
+        .set('Origin', ADMIN_ORIGIN)
+        .set('X-Forwarded-For', ip)
+        .send({ username, password });
+
+    beforeAll(async () => {
+      server = ldapjs.createServer();
+      server.bind(BASE, (req: { dn: unknown; credentials: string }, res: { end(): void }, next: (err?: unknown) => void) => {
+        const dn = norm(req.dn);
+        binds.push(dn);
+        const pw = req.credentials;
+        if (PASSWORDS[dn] === undefined || PASSWORDS[dn] !== pw) return next(new ldapjs.InvalidCredentialsError());
+        res.end();
+        return next();
+      });
+      type SearchRes = { attributes: string[]; send(entry: { dn: string; attributes: object }): void; end(): void };
+      server.search(BASE, (req: ldapjs.SearchRequest, res: SearchRes, next: () => void) => {
+        // Il server ldapjs 3 confronta i nomi richiesti (memberOf) con quelli dell'entry in minuscolo
+        // e scarterebbe tutto: lista vuota = tutti gli attributi (limite del solo server di test).
+        res.attributes = [];
+        for (const e of ENTRIES) if (req.filter.matches(e.attributes)) res.send({ dn: e.dn, attributes: { ...e.attributes } });
+        res.end();
+        next();
+      });
+      await new Promise<void>((ok) => server.listen(0, '127.0.0.1', () => ok()));
+      url = server.url;
+    });
+    afterAll(async () => {
+      await new Promise<void>((ok) => (server ? server.close(() => ok()) : ok()));
+    });
+    beforeEach(async () => {
+      const ldapCfg = {
+        ...cfg,
+        ldap: { url, mock: false, bindDn: SVC_DN, bindPassword: 'svc-pass', baseDn: BASE, groupRoles: { [ADMIN_GROUP]: 'admin' }, caFile: null },
+      } as BootstrapConfig;
+      ldapApp = await createSurfaceApp(
+        'admin',
+        [SharedModule.forRoot({ config: ldapCfg, dataSource: ds, access: runtime }), AdminAuthModule.register({ loginFailureFloorMs: 0 })],
+        ldapCfg,
+        { onReject: runtime.onReject('admin') },
+      );
+    });
+    afterEach(async () => {
+      await ldapApp?.close();
+    });
+
+    it('login riuscito: principal con il nome canonico della directory; marker authRealSeen scritto', async () => {
+      const r = await ldapLogin('mario@comune.example', 'giusta').expect(200);
+      expect(r.body).toEqual({ username: 'mario', role: 'admin' });
+      const audit = (await ds.query(`select actor from admin_audit where action = 'auth.login'`)) as { actor: string }[];
+      expect(audit).toEqual([{ actor: 'mario' }]);
+      expect(await runtime.settings.get('system.authRealSeen')).toEqual(expect.any(String));
+      await ds.query(`delete from app_settings where key = 'system.authRealSeen'`);
+    });
+
+    it('password errata → 401 (non 503), registrata; il sesto tentativo → 429', async () => {
+      binds.length = 0;
+      const wrong = await ldapLogin('mario', 'sbagliata').expect(401);
+      // L'utente e' stato trovato e la password verificata con un bind sul suo DN.
+      expect(binds).toEqual([SVC_DN, USER_DN]);
+      const unknown = await ldapLogin('nessuno', 'sbagliata').expect(401);
+      // Nessuna enumerazione: stessa risposta per utente esistente e ignoto.
+      expect(unknown.body).toEqual(wrong.body);
+      expect(wrong.body).toEqual({ errore: expect.any(String) });
+      expect(await lastObservation()).toMatchObject({ surface: 'admin', kind: 'login_failed', status: 401 });
+      const audit = (await ds.query(`select actor from admin_audit where action = 'auth.login_failed' order by id`)) as { actor: string }[];
+      expect(audit.map((a) => a.actor)).toEqual(['mario', 'nessuno']);
+      for (let i = 0; i < 3; i++) await ldapLogin('mario', 'sbagliata').expect(401);
+      // 5 fallimenti dallo stesso IP: i posti restano contati.
+      await ldapLogin('mario', 'giusta').expect(429);
     });
   });
 });

@@ -18,11 +18,14 @@ import type { AdminRole } from './admin-principal.js';
 import { readSessionCookie } from './admin-cookie.js';
 import { AdminSessionsService } from './admin-sessions.service.js';
 
-/** Scope admin: lettura (admin e viewer), scrittura (solo admin), login (senza sessione). */
+/**
+ * Scope admin: lettura (admin e viewer), scrittura (solo admin), anonimo
+ * (senza sessione: solo login e logout; il controllo Origin vale comunque).
+ */
 export const ADMIN_SCOPES = {
   read: 'admin:read',
   write: 'admin:write',
-  login: 'admin:login',
+  anonymous: 'admin:anonymous',
 } as const;
 
 const ROLES_FOR_SCOPE: Readonly<Record<string, readonly AdminRole[]>> = {
@@ -37,10 +40,10 @@ const SAFE_METHODS: readonly string[] = ['GET', 'HEAD'];
  * 1. ogni mutazione (metodo diverso da GET/HEAD) richiede `Origin` uguale ad
  *    ADMIN_ORIGIN, login compreso (CSRF; il cookie e' gia' SameSite=Strict);
  * 2. scope sconosciuto → 403 (default deny);
- * 3. salvo lo scope di login, sessione valida dal cookie `vpa_admin` (401);
+ * 3. salvo lo scope anonimo, sessione valida dal cookie `vpa_admin` (401);
  * 4. ruolo ammesso per lo scope: il viewer solo `admin:read` (403).
- * Origin errata e sessione assente o non valida sono registrate come rifiuti
- * (spec §5.4.2-bis). Tutte le risposte admin sono `Cache-Control: no-store`.
+ * Ogni rifiuto e' registrato come osservazione admin (spec §5.4.2-bis).
+ * Tutte le risposte admin sono `Cache-Control: no-store`.
  */
 @Injectable()
 export class AdminAuthGuard implements CanActivate {
@@ -62,9 +65,12 @@ export class AdminAuthGuard implements CanActivate {
     }
 
     const scope: unknown = this.reflector.getAllAndOverride(SCOPE_METADATA, [ctx.getHandler(), ctx.getClass()]);
-    if (scope === ADMIN_SCOPES.login) return true;
+    if (scope === ADMIN_SCOPES.anonymous) return true;
     const allowed = typeof scope === 'string' ? ROLES_FOR_SCOPE[scope] : undefined;
-    if (!allowed) throw new ForbiddenException();
+    if (!allowed) {
+      this.reject(req, 403, 'forbidden_role');
+      throw new ForbiddenException();
+    }
 
     const token = readSessionCookie(req);
     const principal = token === undefined ? null : await this.sessions.resolve(token);
@@ -72,7 +78,10 @@ export class AdminAuthGuard implements CanActivate {
       this.reject(req, 401, token === undefined ? 'no_key' : 'unknown_key');
       throw new UnauthorizedException();
     }
-    if (!allowed.includes(principal.role)) throw new ForbiddenException();
+    if (!allowed.includes(principal.role)) {
+      this.reject(req, 403, 'forbidden_role');
+      throw new ForbiddenException();
+    }
     req.adminPrincipal = principal;
     req.adminSessionToken = token;
     return true;

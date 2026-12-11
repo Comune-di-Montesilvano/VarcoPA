@@ -48,7 +48,7 @@ const MAX_PASSWORD = 1024;
 const USERNAME_FORMAT = /^\P{Cc}+$/u;
 
 const AUDIT_TARGET = 'admin_session';
-const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, Math.max(0, ms)));
 
 function safeTruncateIp(ip: string | undefined): string {
   try {
@@ -97,11 +97,22 @@ export class AdminAuthController {
 
   @Post('login')
   @HttpCode(200)
-  @Scope(ADMIN_SCOPES.login)
+  @Scope(ADMIN_SCOPES.anonymous)
   async login(@Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<AdminPrincipal> {
     const started = Date.now();
-    const { username, password } = parseCredentials(body);
+    let credentials: { username: string; password: string };
+    try {
+      credentials = parseCredentials(body);
+    } catch (err) {
+      this.observations.recordRejection(req, 400, 'bad_request', 'admin');
+      throw err;
+    }
+    const { username, password } = credentials;
     const ipTrunc = safeTruncateIp(req.clientIp);
+    // Bucket per utente sull'input (minuscolo, senza spazi): il nome canonico si
+    // conosce solo dopo la ricerca LDAP. Alias dello stesso utente (mario,
+    // mario@comune.example) hanno bucket distinti; il bucket per IP li limita
+    // comunque insieme.
     const buckets = [`login:user:${username.toLowerCase()}`, `login:ip:${ipTrunc}`];
 
     // Il tentativo si conta prima di verificarlo (atomico: richieste concorrenti
@@ -130,9 +141,13 @@ export class AdminAuthController {
 
     if (!principal) {
       // Stesso percorso per utente ignoto e password errata: nessuna enumerazione.
-      this.observations.recordRejection(req, 401, 'login_failed', 'admin');
-      await this.audit.log({ actor: username, action: 'auth.login_failed', target: AUDIT_TARGET, after: { ip: ipTrunc } });
-      await sleep(started + this.options.loginFailureFloorMs - Date.now());
+      // Il tempo minimo vale anche se l'audit fallisce (500, ma dopo lo stesso tempo).
+      try {
+        this.observations.recordRejection(req, 401, 'login_failed', 'admin');
+        await this.audit.log({ actor: username, action: 'auth.login_failed', target: AUDIT_TARGET, after: { ip: ipTrunc } });
+      } finally {
+        await sleep(started + this.options.loginFailureFloorMs - Date.now());
+      }
       throw new UnauthorizedException({ errore: 'credenziali non valide' });
     }
 
@@ -149,11 +164,15 @@ export class AdminAuthController {
 
   @Post('logout')
   @HttpCode(204)
-  @Scope(ADMIN_SCOPES.read)
+  @Scope(ADMIN_SCOPES.anonymous)
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
-    const principal = req.adminPrincipal as AdminPrincipal;
-    if (req.adminSessionToken !== undefined) await this.sessions.revoke(req.adminSessionToken);
-    await this.audit.log({ actor: principal.username, action: 'auth.logout', target: AUDIT_TARGET });
+    // Anche senza sessione valida (scaduta, revocata): il cookie si cancella sempre.
+    const token = readSessionCookie(req);
+    const principal = token === undefined ? null : await this.sessions.resolve(token);
+    if (token !== undefined && principal) {
+      await this.sessions.revoke(token);
+      await this.audit.log({ actor: principal.username, action: 'auth.logout', target: AUDIT_TARGET });
+    }
     clearSessionCookie(res);
   }
 
