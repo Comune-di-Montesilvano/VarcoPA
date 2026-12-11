@@ -20,9 +20,17 @@ import { AppSettingsService } from '../settings/app-settings.service.js';
 import { BOOTSTRAP_CONFIG } from '../shared/shared.module.js';
 import { createImportProcessor } from './import.processor.js';
 import { ImportScheduler } from './import.scheduler.js';
+import {
+  createRetentionProcessor,
+  MAINTENANCE_QUEUE,
+  RetentionScheduler,
+  RetentionService,
+  type RetentionResult,
+} from './retention.js';
 
 export const REDIS_CONNECTIONS: unique symbol = Symbol('REDIS_CONNECTIONS');
 export const IMPORT_QUEUE_TOKEN: unique symbol = Symbol('IMPORT_QUEUE');
+export const MAINTENANCE_QUEUE_TOKEN: unique symbol = Symbol('MAINTENANCE_QUEUE');
 
 /** Connessioni Redis del worker; chiuse per ultime (dopo worker, coda e scheduler). */
 export class RedisConnections implements OnApplicationShutdown {
@@ -75,6 +83,34 @@ export class ImportWorkerHost implements OnApplicationBootstrap, OnModuleDestroy
   }
 }
 
+/** Consumer della coda di manutenzione (retention giornaliera). */
+export class MaintenanceWorkerHost implements OnApplicationBootstrap, OnModuleDestroy {
+  private readonly logger = new Logger('MaintenanceWorker');
+  private worker: Worker<unknown, RetentionResult> | undefined;
+
+  constructor(
+    @Inject(REDIS_CONNECTIONS) private readonly redis: RedisConnections,
+    @Inject(MAINTENANCE_QUEUE_TOKEN) private readonly queue: Queue,
+    @Inject(RetentionService) private readonly retention: RetentionService,
+  ) {}
+
+  onApplicationBootstrap(): void {
+    this.worker = new Worker<unknown, RetentionResult>(MAINTENANCE_QUEUE, createRetentionProcessor(this.retention), {
+      connection: this.redis.bull,
+      concurrency: 1,
+    });
+    this.worker.on('completed', (job, r) =>
+      this.logger.log(`job ${job.id}: retention, cancellate ${r.observations} osservazioni, ${r.audit} audit, ${r.sessions} sessioni`),
+    );
+    this.worker.on('failed', (job, err) => this.logger.warn(`job ${job?.id ?? '?'}: retention fallita: ${err.message}`));
+    this.worker.on('error', (err) => this.logger.error(`worker BullMQ: ${err.message}`));
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await Promise.allSettled([this.worker?.close(), this.queue.close()]);
+  }
+}
+
 const providers: Provider[] = [
   {
     provide: REDIS_CONNECTIONS,
@@ -112,8 +148,20 @@ const providers: Provider[] = [
     },
   },
   ImportWorkerHost,
+  {
+    provide: MAINTENANCE_QUEUE_TOKEN,
+    inject: [REDIS_CONNECTIONS],
+    useFactory: (redis: RedisConnections) => new Queue(MAINTENANCE_QUEUE, { connection: redis.bull }),
+  },
+  { provide: RetentionService, inject: [DataSource], useFactory: (ds: DataSource) => new RetentionService(ds) },
+  {
+    provide: RetentionScheduler,
+    inject: [MAINTENANCE_QUEUE_TOKEN],
+    useFactory: (queue: Queue) => new RetentionScheduler(queue),
+  },
+  MaintenanceWorkerHost,
 ];
 
-/** Modulo del processo worker (ROLE=worker): import pianificati e manuali. */
+/** Modulo del processo worker (ROLE=worker): import pianificati e manuali, retention giornaliera. */
 @Module({ providers })
 export class WorkerModule {}
