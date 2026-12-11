@@ -1,4 +1,5 @@
 import type { DataSource, EntityManager } from 'typeorm';
+import { AdminAuditService } from '../admin/audit/admin-audit.service.js';
 
 /** Tabella delle righe versionate di ciascun dataset (FK version_id ON DELETE CASCADE). */
 const ROW_TABLES: Readonly<Record<string, string>> = { scuole: 'scuole' };
@@ -28,7 +29,11 @@ interface VersionRow {
  * versione completa, mai un TRUNCATE.
  */
 export class DatasetVersionsService {
-  constructor(private readonly ds: DataSource) {}
+  private readonly auditLog: AdminAuditService;
+
+  constructor(private readonly ds: DataSource) {
+    this.auditLog = new AdminAuditService(ds);
+  }
 
   async activeVersionId(dataset: string): Promise<string | null> {
     const rows: { version_id: string }[] = await this.ds.query(
@@ -200,12 +205,6 @@ export class DatasetVersionsService {
     before: string | null,
     after: string,
   ): Promise<void> {
-    await m.query('insert into admin_audit (actor, action, target, before, after) values ($1, $2, $3, $4, $5)', [
-      actor,
-      action,
-      dataset,
-      JSON.stringify({ versionId: before }),
-      JSON.stringify({ versionId: after }),
-    ]);
+    await this.auditLog.log({ actor, action, target: dataset, before: { versionId: before }, after: { versionId: after } }, m);
   }
 }

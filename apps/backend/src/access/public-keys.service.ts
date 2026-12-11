@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { DataSource, EntityManager } from 'typeorm';
+import { AdminAuditService } from '../admin/audit/admin-audit.service.js';
 import type { SecretBox, SecretContext } from '../crypto/secret-box.js';
 import { formatPublicKey, generatePublicKey } from './public-key.format.js';
 
@@ -106,13 +107,16 @@ const describe = (err: unknown) => (err instanceof Error ? err.message : String(
 export class PublicKeysService {
   private readonly logger = new Logger('PublicKeysService');
   private readonly lastUsedWrite = new Map<string, number>();
+  private readonly auditLog: AdminAuditService;
 
   constructor(
     private readonly ds: DataSource,
     private readonly secretBox: SecretBox,
     private readonly publisher: AccessPublisher | null,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.auditLog = new AdminAuditService(ds);
+  }
 
   async create(
     input: { name: string; origins: string[]; allowServer: boolean },
@@ -222,13 +226,7 @@ export class PublicKeysService {
     before: PublicKeyRecord | null,
     after: PublicKeyRecord | null,
   ): Promise<void> {
-    await m.query('insert into admin_audit (actor, action, target, before, after) values ($1, $2, $3, $4, $5)', [
-      actor,
-      action,
-      id,
-      before === null ? null : JSON.stringify(before),
-      after === null ? null : JSON.stringify(after),
-    ]);
+    await this.auditLog.log({ actor, action, target: id, before, after }, m);
   }
 
   /** Pubblicazione best-effort: senza Redis le cache si aggiornano comunque entro 30 s. */
