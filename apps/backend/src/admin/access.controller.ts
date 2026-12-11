@@ -83,6 +83,7 @@ export class AccessController {
   @Get('observations')
   @Scope(ADMIN_SCOPES.read)
   observations(@Query() query: ObservationsQueryDto): Promise<ObservationsPage> {
-    return aggregateObservations(this.ds, query);
+    // User-agent solo filtrando le legacy: cardinalita' bassa nella vista generale.
+    return aggregateObservations(this.ds, { ...query, withUserAgent: query.kind === 'legacy' });
   }
 }

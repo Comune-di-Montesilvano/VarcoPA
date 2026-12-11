@@ -48,7 +48,7 @@ export class LegacyController {
   @Get()
   @Scope(ADMIN_SCOPES.read)
   list(@Query() query: ObservationDaysDto): Promise<ObservationsPage> {
-    return aggregateObservations(this.ds, { kind: 'legacy', days: query.days });
+    return aggregateObservations(this.ds, { kind: 'legacy', days: query.days, withUserAgent: true });
   }
 
   @Post('enroll')

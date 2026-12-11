@@ -59,6 +59,8 @@ export interface ObservationAggregate {
   referer: string;
   path: string;
   ipTrunc: string;
+  /** User-agent troncato: solo con `withUserAgent` (vista legacy), altrimenti assente. */
+  userAgent?: string;
   count: number;
   firstSeen: Date;
   lastSeen: Date;
@@ -83,6 +85,7 @@ interface Row {
   referer: string;
   path: string;
   ip_trunc: string;
+  user_agent?: string;
   count: string;
   first_seen: Date;
   last_seen: Date;
@@ -97,21 +100,23 @@ export function windowStart(days: number, now: number = Date.now()): string {
  * Osservazioni aggregate su (surface, kind, status, key_id, origin, referer,
  * path, ip_trunc) negli ultimi `days` giorni (Europe/Rome): somma dei
  * contatori, primo e ultimo visto. Ordinate per ultimo visto, al piu'
- * OBSERVATIONS_MAX_ROWS righe.
+ * OBSERVATIONS_MAX_ROWS righe. Con `withUserAgent` anche il user-agent entra
+ * nell'aggregazione (solo vista legacy: altrove moltiplicherebbe le righe).
  */
 export async function aggregateObservations(
   db: QueryDb,
-  f: { surface?: Role; kind?: ObservationKind; status?: number; days?: number },
+  f: { surface?: Role; kind?: ObservationKind; status?: number; days?: number; withUserAgent?: boolean },
 ): Promise<ObservationsPage> {
+  const ua = f.withUserAgent === true ? ', user_agent' : '';
   const rows = (await db.query(
-    `select surface, kind, status, key_id, origin, referer, path, ip_trunc,
+    `select surface, kind, status, key_id, origin, referer, path, ip_trunc${ua},
             sum(count)::text as count, min(first_seen) as first_seen, max(last_seen) as last_seen
        from access_observations
       where day >= $1::date
         and ($2::text is null or surface = $2)
         and ($3::text is null or kind = $3)
         and ($4::int is null or status = $4)
-      group by surface, kind, status, key_id, origin, referer, path, ip_trunc
+      group by surface, kind, status, key_id, origin, referer, path, ip_trunc${ua}
       order by max(last_seen) desc, sum(count) desc
       limit $5`,
     [
@@ -133,6 +138,7 @@ export async function aggregateObservations(
       referer: r.referer,
       path: r.path,
       ipTrunc: r.ip_trunc,
+      ...(f.withUserAgent === true ? { userAgent: r.user_agent ?? '' } : {}),
       count: Number(r.count),
       firstSeen: r.first_seen,
       lastSeen: r.last_seen,

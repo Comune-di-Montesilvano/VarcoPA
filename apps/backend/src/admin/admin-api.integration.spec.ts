@@ -105,11 +105,11 @@ describe('API admin (Postgres, LDAP mock)', () => {
     return id;
   };
   const ageActiveVersion = async (days: number) => insertVersion('active', { active: true, activatedDaysAgo: days });
-  const insertObservation = async (o: { day: string; kind?: string; surface?: string; status?: number; origin?: string; count?: number; ip?: string }) =>
+  const insertObservation = async (o: { day: string; kind?: string; surface?: string; status?: number; origin?: string; count?: number; ip?: string; ua?: string }) =>
     ds.query(
-      `insert into access_observations (surface, kind, status, origin, ip_trunc, path, day, count, first_seen, last_seen)
-       values ($1, $2, $3, $4, $5, '/public/scuole', $6, $7, $6::date, $6::date + interval '1 hour')`,
-      [o.surface ?? 'public', o.kind ?? 'no_key', o.status ?? 401, o.origin ?? '', o.ip ?? '10.1.2.0', o.day, o.count ?? 1],
+      `insert into access_observations (surface, kind, status, origin, ip_trunc, path, day, count, first_seen, last_seen, user_agent)
+       values ($1, $2, $3, $4, $5, '/public/scuole', $6, $7, $6::date, $6::date + interval '1 hour', $8)`,
+      [o.surface ?? 'public', o.kind ?? 'no_key', o.status ?? 401, o.origin ?? '', o.ip ?? '10.1.2.0', o.day, o.count ?? 1, o.ua ?? ''],
     );
 
   beforeAll(async () => {
@@ -422,6 +422,20 @@ describe('API admin (Postgres, LDAP mock)', () => {
       const res = await viewer.get('/api/admin/legacy').expect(200);
       expect(res.body.items).toHaveLength(1);
       expect(res.body.items[0]).toMatchObject({ kind: 'legacy', origin: SITE });
+    });
+
+    it('GET /legacy distingue i client per user-agent; la vista accessi generale no', async () => {
+      await insertObservation({ day: daysAgo(0), kind: 'legacy', status: 410, origin: SITE, ua: 'curl/8.0', count: 2 });
+      await insertObservation({ day: daysAgo(0), kind: 'legacy', status: 410, origin: SITE, ua: 'Mozilla/5.0', count: 3 });
+      const res = await viewer.get('/api/admin/legacy').expect(200);
+      const items = res.body.items as { userAgent: string; count: number }[];
+      expect(items.map((i) => [i.userAgent, i.count]).sort()).toEqual([['Mozilla/5.0', 3], ['curl/8.0', 2]]);
+      const filtered = await viewer.get('/api/admin/access/observations?kind=legacy').expect(200);
+      expect(filtered.body.items).toHaveLength(2);
+      const all = await viewer.get('/api/admin/access/observations').expect(200);
+      expect(all.body.items).toHaveLength(1);
+      expect(all.body.items[0]).toMatchObject({ count: 5 });
+      expect(all.body.items[0]).not.toHaveProperty('userAgent');
     });
 
     it('enroll da osservazione legacy aggiunge origine', async () => {
