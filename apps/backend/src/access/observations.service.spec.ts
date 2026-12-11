@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Request } from 'express';
 import {
   DAILY_ROW_CAP,
+  MAX_FLUSH_ATTEMPTS,
+  dayOf,
   ObservationsService,
   normalizeObservation,
   sanitize,
@@ -37,7 +39,7 @@ describe('sanitize / withoutQuery', () => {
 });
 
 describe('normalizeObservation', () => {
-  it('IP troncato, path senza query, limiti di colonna, giorno UTC', () => {
+  it('IP troncato, path senza query, limiti di colonna, giorno Europe/Rome', () => {
     const r = normalizeObservation(
       { ...base, ip: '2001:db8:1234:5678::1', path: '/private/x?token=SEGRETO', referer: 'https://r.example/p?q=1', userAgent: 'u'.repeat(500), origin: 'o'.repeat(500) },
       NOW,
@@ -120,4 +122,44 @@ describe('ObservationsService (buffer)', () => {
     });
     expect(() => svc.record(base)).not.toThrow();
   });
+
+  it('flush parziale su piu\' giorni: rimesse solo le voci del giorno fallito (nessun doppio conteggio)', async () => {
+    let t = Date.UTC(2026, 11, 11, 12, 0, 0);
+    const failDays = new Set(['2026-12-12']);
+    const written: string[] = [];
+    const m = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('update access_observations') && failDays.has(params?.[0] as string)) throw new Error('riga rotta');
+        if (sql.includes('insert into access_observations')) written.push(params?.[0] as string);
+        if (sql.includes('count(*)')) return [{ n: 0 }];
+        return [];
+      }),
+    };
+    const db: ObservationsDb = { query: m.query, transaction: (run) => run(m) };
+    const svc = new ObservationsService(db, () => t);
+    svc.record(base);
+    t += 86_400_000;
+    svc.record(base);
+    await svc.flush();
+    expect(written).toEqual(['2026-12-11']);
+    failDays.clear();
+    await svc.flush();
+    expect(written).toEqual(['2026-12-11', '2026-12-12']);
+  });
+
+  it(`dopo ${MAX_FLUSH_ATTEMPTS} flush falliti le voci sono scartate (le scritture successive non restano bloccate)`, async () => {
+    const db = fakeDb();
+    const tx = vi.fn((_run: unknown) => Promise.reject(new Error('sempre rotto')));
+    db.transaction = tx as unknown as ObservationsDb['transaction'];
+    const svc = new ObservationsService(db, () => NOW);
+    svc.record(base);
+    for (let i = 0; i < MAX_FLUSH_ATTEMPTS + 2; i++) await svc.flush();
+    expect(tx).toHaveBeenCalledTimes(MAX_FLUSH_ATTEMPTS);
+  });
+});
+
+describe('dayOf (Europe/Rome)', () => {
+  it('23:30 UTC dell\'11 dicembre e\' gia\' il 12 a Roma', () => expect(dayOf(Date.UTC(2026, 11, 11, 23, 30))).toBe('2026-12-12'));
+  it('estate (UTC+2)', () => expect(dayOf(Date.UTC(2026, 6, 1, 22, 30))).toBe('2026-07-02'));
+  it('22:59 UTC di dicembre resta l\'11', () => expect(dayOf(Date.UTC(2026, 11, 11, 22, 59))).toBe('2026-12-11'));
 });

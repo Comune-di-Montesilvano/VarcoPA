@@ -13,8 +13,8 @@ import { ScuoleQueryService } from '../datasets/scuole/scuole.query.js';
 import { createSurfaceApp } from '../http/create-surface-app.js';
 import { Scope, Surface } from '../http/surface.decorator.js';
 import { requireTestDatabaseUrl } from '../test-support/test-database-url.js';
-import { AccessRuntime } from './access-runtime.js';
-import { RATE_LIMIT_PER_KEY, RATE_LIMIT_WINDOW_SEC } from './public-access.middleware.js';
+import { AccessRuntime, createAccessRuntime } from './access-runtime.js';
+import { keyBucket, RATE_LIMIT_PER_KEY, RATE_LIMIT_WINDOW_SEC } from './public-access.middleware.js';
 import { PublicKeyInputError, PublicKeyNotFoundError } from './public-keys.service.js';
 
 function requireRedisUrl(): string {
@@ -71,7 +71,7 @@ describe('accesso pubblico (Postgres + Redis)', () => {
     await runtime.settings.set('public.accessMode', mode, 'test');
     await runtime.cache.refresh();
   };
-  const hit = () => runtime.rateLimit.hit(`key:${id}`, RATE_LIMIT_PER_KEY, RATE_LIMIT_WINDOW_SEC);
+  const hit = () => runtime.rateLimit.hit(keyBucket(id, '127.0.0.0/24'), RATE_LIMIT_PER_KEY, RATE_LIMIT_WINDOW_SEC);
 
   beforeAll(async () => {
     const tmp = await createTempDatabase(requireTestDatabaseUrl(), 'acc');
@@ -123,9 +123,12 @@ describe('accesso pubblico (Postgres + Redis)', () => {
       const row = ((await ds.query('select secret_enc from public_keys where id = $1', [id])) as { secret_enc: string }[])[0];
       expect(row?.secret_enc).toMatch(/^v1:k1:/);
       expect(row?.secret_enc).not.toContain(token.split('.')[2]);
-      expect(await runtime.publicKeys.reveal(id)).toBe(token);
-      const audit = (await ds.query(`select actor, action, before, after from admin_audit where target = $1`, [id])) as unknown[];
-      expect(audit).toEqual([{ actor: 'test', action: 'public_key.create', before: null, after: expect.objectContaining({ origins: [SITE] }) }]);
+      expect(await runtime.publicKeys.reveal(id, 'admin1')).toBe(token);
+      const audit = (await ds.query(`select actor, action, before, after from admin_audit where target = $1 order by id`, [id])) as unknown[];
+      expect(audit).toEqual([
+        { actor: 'test', action: 'public_key.create', before: null, after: expect.objectContaining({ origins: [SITE] }) },
+        { actor: 'admin1', action: 'public_key.reveal', before: null, after: null },
+      ]);
       expect(JSON.stringify(audit)).not.toContain(token.split('.')[2]);
     });
 
@@ -143,7 +146,7 @@ describe('accesso pubblico (Postgres + Redis)', () => {
       await expect(runtime.publicKeys.create({ name: 'x', origins: ['https://a.example/path'], allowServer: false }, 't')).rejects.toThrow(PublicKeyInputError);
       await expect(runtime.publicKeys.create({ name: ' ', origins: [], allowServer: false }, 't')).rejects.toThrow(PublicKeyInputError);
       await expect(runtime.publicKeys.create({ name: 'x', origins: ['null'], allowServer: false }, 't')).rejects.toThrow(PublicKeyInputError);
-      await expect(runtime.publicKeys.reveal('AAAAAAAAAAAAAAAA')).rejects.toThrow(PublicKeyNotFoundError);
+      await expect(runtime.publicKeys.reveal('AAAAAAAAAAAAAAAA', 't')).rejects.toThrow(PublicKeyNotFoundError);
       await expect(runtime.publicKeys.revoke('AAAAAAAAAAAAAAAA', 't')).rejects.toThrow(PublicKeyNotFoundError);
     });
 
@@ -247,6 +250,34 @@ describe('accesso pubblico (Postgres + Redis)', () => {
     const rows = (await ds.query('select * from access_observations')) as unknown[];
     expect(JSON.stringify(rows)).not.toContain(token.split('.')[2]);
     expect(await lastObservation()).toMatchObject({ key_id: id, ip_trunc: expect.stringMatching(/\/(24|48)$/) });
+  });
+
+  it('Redis irraggiungibile all\'avvio: start non si blocca, il pubblico serve con la config del DB, close e\' rapido', async () => {
+    await setMode('enforce');
+    const offline = createAccessRuntime(
+      {
+        redisUrl: 'redis://127.0.0.1:1',
+        encryption: { keys: new Map([['k1', Buffer.alloc(32, 9)]]), activeKid: 'k1' },
+      } as BootstrapConfig,
+      ds,
+    );
+    let offlineApp: INestApplication | undefined;
+    try {
+      const t0 = Date.now();
+      await offline.start();
+      expect(Date.now() - t0).toBeLessThan(3000);
+      offlineApp = await createSurfaceApp('public', [ScuoleTestModule], cfg, {
+        onReject: offline.onReject('public'),
+        middleware: [offline.publicMiddleware()],
+      });
+      await request(offlineApp.getHttpServer()).get('/public/scuole').set('X-Api-Key', token).set('Origin', SITE).expect(200);
+      await request(offlineApp.getHttpServer()).get('/public/scuole').set('Origin', SITE).expect(401);
+    } finally {
+      await offlineApp?.close();
+      const t1 = Date.now();
+      await offline.close();
+      expect(Date.now() - t1).toBeLessThan(3000);
+    }
   });
 
   // Ultimo: scollega il client comandi del runtime.

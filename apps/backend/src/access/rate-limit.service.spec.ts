@@ -52,4 +52,13 @@ describe('RateLimitService', () => {
     expect(new RateLimitService(null, () => T0 + 15_000).retryAfter(60)).toBe(45);
     expect(new RateLimitService(null, () => T0 + 59_999).retryAfter(60)).toBe(1);
   });
+
+  it('memoria piena: eliminati i bucket meno recenti, non tutti', async () => {
+    const svc = new RateLimitService(null, () => T0, 'rl:', 10);
+    expect(await svc.hit('attivo', 1, 60)).toBe(true);
+    for (let i = 0; i < 8; i++) await svc.hit(`b${i}`, 1, 60);
+    for (let i = 8; i < 20; i++) await svc.hit(`b${i}`, 1, 60);
+    expect(await svc.hit('b19', 1, 60)).toBe(false); // recente: contatore conservato
+    expect(await svc.hit('b0', 1, 60)).toBe(true); // vecchio: eliminato
+  });
 });

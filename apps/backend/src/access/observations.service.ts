@@ -67,8 +67,12 @@ function safeTruncateIp(ip: string): string {
   }
 }
 
-/** Giorno UTC (YYYY-MM-DD) dell'istante dato. */
-const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
+/** Fuso dell'ente: il "giorno" del tetto giornaliero e della dashboard. */
+export const OBSERVATION_TIMEZONE = 'Europe/Rome';
+// en-CA formatta come YYYY-MM-DD.
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: OBSERVATION_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+/** Giorno (YYYY-MM-DD, Europe/Rome) dell'istante dato. */
+export const dayOf = (t: number) => dayFormat.format(new Date(t));
 
 export function normalizeObservation(o: ObservationInput, now: number): ObservationRow {
   const keyId = o.keyId === null ? null : sanitize(o.keyId, LIMITS.keyId);
@@ -97,7 +101,12 @@ interface Entry {
   count: number;
   firstSeen: number;
   lastSeen: number;
+  /** Flush falliti che hanno incluso questa voce. */
+  attempts: number;
 }
+
+/** Oltre questo numero di flush falliti le voci vengono scartate: mai bloccare le scritture successive. */
+export const MAX_FLUSH_ATTEMPTS = 3;
 
 const entryKey = (r: ObservationRow) =>
   JSON.stringify([r.surface, r.kind, r.status, r.keyId ?? '', r.origin, r.referer, r.path, r.ipTrunc, r.userAgent, r.day]);
@@ -127,7 +136,7 @@ export class ObservationsService {
   record(o: ObservationInput): void {
     try {
       const t = this.now();
-      this.add(normalizeObservation(o, t), 1, t, t);
+      this.add({ row: normalizeObservation(o, t), count: 1, firstSeen: t, lastSeen: t, attempts: 0 });
     } catch (err) {
       this.logger.error(`osservazione scartata: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -148,7 +157,8 @@ export class ObservationsService {
     });
   }
 
-  private add(row: ObservationRow, count: number, firstSeen: number, lastSeen: number): void {
+  private add(entry: Entry): void {
+    let row = entry.row;
     let key = entryKey(row);
     if (!this.buffer.has(key) && this.buffer.size >= DAILY_ROW_CAP) {
       row = otherRow(row);
@@ -156,11 +166,12 @@ export class ObservationsService {
     }
     const e = this.buffer.get(key);
     if (e) {
-      e.count += count;
-      e.firstSeen = Math.min(e.firstSeen, firstSeen);
-      e.lastSeen = Math.max(e.lastSeen, lastSeen);
+      e.count += entry.count;
+      e.firstSeen = Math.min(e.firstSeen, entry.firstSeen);
+      e.lastSeen = Math.max(e.lastSeen, entry.lastSeen);
+      e.attempts = Math.max(e.attempts, entry.attempts);
     } else {
-      this.buffer.set(key, { row, count, firstSeen, lastSeen });
+      this.buffer.set(key, { ...entry, row });
     }
   }
 
@@ -176,21 +187,41 @@ export class ObservationsService {
     await this.flush();
   }
 
-  /** Flush serializzati; in caso di errore le voci tornano nel buffer (sempre entro il tetto). */
+  /**
+   * Flush serializzati, una transazione per giorno. Se un giorno fallisce,
+   * tornano nel buffer solo le sue voci (gli altri giorni sono gia' scritti:
+   * rimetterli conterebbe due volte); dopo MAX_FLUSH_ATTEMPTS sono scartate.
+   */
   flush(): Promise<void> {
     this.flushing = this.flushing.then(async () => {
       if (this.buffer.size === 0) return;
       const entries = [...this.buffer.values()];
       this.buffer = new Map();
-      try {
-        const days = new Set(entries.map((e) => e.row.day));
-        for (const day of days) await this.write(day, entries.filter((e) => e.row.day === day));
-      } catch (err) {
-        this.logger.error(`flush osservazioni fallito: ${err instanceof Error ? err.message : String(err)}`);
-        for (const e of entries) this.add(e.row, e.count, e.firstSeen, e.lastSeen);
+      const byDay = new Map<string, Entry[]>();
+      for (const e of entries) byDay.set(e.row.day, [...(byDay.get(e.row.day) ?? []), e]);
+      for (const [day, dayEntries] of byDay) {
+        try {
+          await this.write(day, dayEntries);
+        } catch (err) {
+          this.requeue(day, dayEntries, err);
+        }
       }
     });
     return this.flushing;
+  }
+
+  private requeue(day: string, entries: Entry[], err: unknown): void {
+    const failed = entries.map((e) => ({ ...e, attempts: e.attempts + 1 }));
+    const dropped = failed.filter((e) => e.attempts >= MAX_FLUSH_ATTEMPTS);
+    const message = err instanceof Error ? err.message : String(err);
+    if (dropped.length > 0) {
+      // Solo conteggi, superfici e tipi: mai i valori registrati.
+      const what = [...new Set(dropped.map((e) => `${e.row.surface}/${e.row.kind}`))].join(', ');
+      this.logger.error(`osservazioni del ${day} scartate dopo ${MAX_FLUSH_ATTEMPTS} tentativi: ${dropped.length} voci (${what}): ${message}`);
+    } else {
+      this.logger.error(`flush osservazioni del ${day} fallito, ritento: ${message}`);
+    }
+    for (const e of failed) if (e.attempts < MAX_FLUSH_ATTEMPTS) this.add(e);
   }
 
   private async write(day: string, entries: Entry[]): Promise<void> {

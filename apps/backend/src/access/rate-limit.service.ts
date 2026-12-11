@@ -26,6 +26,7 @@ export class RateLimitService {
     private readonly redis: RateLimitRedis | null,
     private readonly now: () => number = Date.now,
     private readonly prefix = 'rl:',
+    private readonly maxBuckets = MEMORY_MAX_BUCKETS,
   ) {}
 
   /** true se la richiesta rientra nel limite (contata), false se lo supera. */
@@ -62,7 +63,9 @@ export class RateLimitService {
     const key = `${bucket}:${windowSec}`;
     let e = this.memory.get(key);
     if (!e || e.window !== window) {
-      if (!e && this.memory.size >= MEMORY_MAX_BUCKETS) this.prune();
+      // Reinserita a ogni finestra: l'ordine della Map resta "dal meno recente".
+      this.memory.delete(key);
+      if (this.memory.size >= this.maxBuckets) this.evict();
       e = { window, count: 0, expiresAt: (window + 1) * windowSec * 1000 };
       this.memory.set(key, e);
     }
@@ -70,10 +73,18 @@ export class RateLimitService {
     return e.count <= limit;
   }
 
-  /** Toglie le finestre scadute; se non basta, svuota (memoria limitata prima di tutto). */
-  private prune(): void {
+  /**
+   * Memoria limitata: prima le finestre scadute, poi i bucket meno recenti fino
+   * al 90% del tetto (ammortizzato). Mai uno svuotamento totale, che azzererebbe
+   * anche i contatori dei client attivi.
+   */
+  private evict(): void {
     const t = this.now();
     for (const [k, v] of this.memory) if (v.expiresAt <= t) this.memory.delete(k);
-    if (this.memory.size >= MEMORY_MAX_BUCKETS) this.memory.clear();
+    const target = Math.floor(this.maxBuckets * 0.9);
+    for (const k of this.memory.keys()) {
+      if (this.memory.size <= target) break;
+      this.memory.delete(k);
+    }
   }
 }

@@ -15,7 +15,7 @@ import type { RateLimitService } from './rate-limit.service.js';
 export const PUBLIC_ACCESS_EXEMPT_PATHS: ReadonlySet<string> = new Set(['/public/healthz']);
 
 export const RATE_LIMIT_WINDOW_SEC = 60;
-/** Richieste al minuto per chiave verificata. */
+/** Richieste al minuto per chiave verificata e IP troncato. */
 export const RATE_LIMIT_PER_KEY = 120;
 /** Richieste al minuto per IP troncato, senza chiave valida. */
 export const RATE_LIMIT_PER_IP = 60;
@@ -47,6 +47,9 @@ function singleHeader(req: Request, name: string): string | undefined {
  * chiave (osservazione o obbligatoria), rate limit. Va montato dopo
  * applyHardening (req.clientIp risolto, path canonico, metodo ammesso).
  */
+/** Bucket di rate limit di una chiave verificata da un IP troncato. */
+export const keyBucket = (keyId: string, ipTrunc: string) => `key:${keyId}:ip:${ipTrunc}`;
+
 export function createPublicAccessMiddleware(deps: PublicAccessDeps): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     const path = pathOf(req);
@@ -67,10 +70,14 @@ export function createPublicAccessMiddleware(deps: PublicAccessDeps): RequestHan
     }
 
     const raw = req.headers['x-api-key'];
-    // Header ripetuto (array) o malformato: mai interpretato, chiave ignota.
+    // Header ripetuto: Node unisce i valori con ", " in un'unica stringa, che non
+    // supera parseApiKey (lunghezza e formato esatti) → chiave ignota. Il ramo
+    // non-stringa e' solo difensivo.
     const key = typeof raw === 'string' ? parseApiKey(raw) : null;
     const record = key?.kind === 'public' ? (snap.keys.get(key.id) ?? null) : null;
-    const secretOk = key !== null && record !== null ? snap.verifySecret(key.id, key.secret) : false;
+    // Confronto eseguito per ogni chiave pubblica parsabile, anche con id ignoto:
+    // il tempo di risposta non dice se l'id esiste.
+    const secretOk = key?.kind === 'public' ? snap.verifySecret(key.id, key.secret) : false;
     const decision = decidePublicAccess({
       mode: snap.mode,
       key,
@@ -96,12 +103,14 @@ export function createPublicAccessMiddleware(deps: PublicAccessDeps): RequestHan
       deps.observations.recordRejection(req, decision.observe === 'origin_not_allowed' ? 403 : 401, decision.observe, 'public', decision.keyId);
     }
 
-    // Bucket per chiave solo se la chiave e' verificata (attiva, segreto giusto): un id non basta.
+    // Un solo bucket per richiesta. Chiave verificata (attiva, segreto giusto):
+    // per chiave E per IP troncato, perche' la chiave pubblica e' nel browser di
+    // tutti e un tetto globale per chiave sarebbe esauribile da chiunque la copi.
+    // Altrimenti solo per IP troncato.
     const verifiedKey = decision.keyId !== null && decision.observe !== 'unknown_key' ? decision.keyId : null;
+    const ip = safeTruncate(req.clientIp);
     const [bucket, limit] =
-      verifiedKey !== null
-        ? [`key:${verifiedKey}`, RATE_LIMIT_PER_KEY]
-        : [`ip:${safeTruncate(req.clientIp)}`, RATE_LIMIT_PER_IP];
+      verifiedKey !== null ? [keyBucket(verifiedKey, ip), RATE_LIMIT_PER_KEY] : [`ip:${ip}`, RATE_LIMIT_PER_IP];
 
     deps.rateLimit.hit(bucket, limit, RATE_LIMIT_WINDOW_SEC).then(
       (ok) => {

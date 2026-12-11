@@ -137,12 +137,20 @@ export class PublicKeysService {
     return { record, token };
   }
 
-  /** Token completo, ricomposto decifrando secret_enc (da ricopiare nella configurazione dei form). */
-  async reveal(id: string): Promise<string> {
-    const rows = (await this.ds.query('select secret_enc from public_keys where id = $1', [id])) as { secret_enc: string }[];
-    const row = rows[0];
-    if (!row) throw new PublicKeyNotFoundError();
-    return formatPublicKey(id, this.secretBox.decrypt(row.secret_enc, secretContext(id)));
+  /**
+   * Token completo, ricomposto decifrando secret_enc (da ricopiare nella
+   * configurazione dei form). Ogni lettura e' registrata in admin_audit (chi,
+   * quale chiave), mai il token.
+   */
+  async reveal(id: string, actor: string): Promise<string> {
+    return this.ds.transaction(async (m) => {
+      const rows = (await m.query('select secret_enc from public_keys where id = $1', [id])) as { secret_enc: string }[];
+      const row = rows[0];
+      if (!row) throw new PublicKeyNotFoundError();
+      const token = formatPublicKey(id, this.secretBox.decrypt(row.secret_enc, secretContext(id)));
+      await this.audit(m, actor, 'public_key.reveal', id, null, null);
+      return token;
+    });
   }
 
   async update(
@@ -212,14 +220,14 @@ export class PublicKeysService {
     action: string,
     id: string,
     before: PublicKeyRecord | null,
-    after: PublicKeyRecord,
+    after: PublicKeyRecord | null,
   ): Promise<void> {
     await m.query('insert into admin_audit (actor, action, target, before, after) values ($1, $2, $3, $4, $5)', [
       actor,
       action,
       id,
       before === null ? null : JSON.stringify(before),
-      JSON.stringify(after),
+      after === null ? null : JSON.stringify(after),
     ]);
   }
 

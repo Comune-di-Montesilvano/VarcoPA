@@ -5,13 +5,15 @@ import request from 'supertest';
 import type { BootstrapConfig } from '../config/bootstrap-config.js';
 import { createSurfaceApp } from '../http/create-surface-app.js';
 import { LegacyRoute, Surface } from '../http/surface.decorator.js';
-import { ConfigCache, type LoadedKey } from './config-cache.js';
+import { ConfigCache, type AccessSnapshot, type LoadedKey } from './config-cache.js';
 import type { ObservationKind } from './access-policy.js';
-import { createPublicAccessMiddleware, PUBLIC_ACCESS_EXEMPT_PATHS } from './public-access.middleware.js';
+import { createPublicAccessMiddleware, keyBucket, PUBLIC_ACCESS_EXEMPT_PATHS } from './public-access.middleware.js';
 import { generatePublicKey } from './public-key.format.js';
 import { RateLimitService } from './rate-limit.service.js';
 
-const cfg = { trustedProxyCidrs: [] as string[] } as BootstrapConfig;
+// Peer di test fidato: X-Forwarded-For simula client in /24 diversi.
+const cfg = { trustedProxyCidrs: ['127.0.0.1/32', '::1/128'] } as BootstrapConfig;
+const LOCAL = '127.0.0.0/24';
 const SITE = 'https://www.comune.example';
 const OTHER_SITE = 'https://altro.example';
 
@@ -57,6 +59,7 @@ describe('middleware di accesso a /public', () => {
   let keys: LoadedKey[];
   let clock = 1_800_000_000_000;
   let cache: ConfigCache;
+  let snapshotOverride: AccessSnapshot | null = null;
   const recorded: Recorded[] = [];
   const markUsed = vi.fn<(id: string) => void>();
   let rateLimit: RateLimitService;
@@ -76,7 +79,7 @@ describe('middleware di accesso a /public', () => {
     cache = new ConfigCache({ load: () => Promise.resolve({ mode, keys }) });
     rateLimit = new RateLimitService(null, () => clock);
     const mw = createPublicAccessMiddleware({
-      snapshot: () => cache.snapshot(),
+      snapshot: () => snapshotOverride ?? cache.snapshot(),
       observations: {
         recordRejection: (req, status, kind, surface, keyId = null) =>
           recorded.push({ status, kind, surface, keyId, path: req.originalUrl }),
@@ -174,6 +177,18 @@ describe('middleware di accesso a /public', () => {
       expect(recorded[0]).toMatchObject({ kind: 'unknown_key', keyId: site.id });
     });
 
+    it('id ignoto: il confronto del segreto viene eseguito comunque (tempo uniforme)', async () => {
+      const snap = cache.snapshot();
+      const spy = vi.fn((id: string, secret: string) => snap.verifySecret(id, secret));
+      snapshotOverride = { ...snap, keys: snap.keys, allOrigins: snap.allOrigins, mode: snap.mode, verifySecret: spy };
+      try {
+        await http().get('/public/scuole').set('X-Api-Key', `vpa1p.${'A'.repeat(16)}.${site.secret}`).set('Origin', SITE).expect(401);
+        expect(spy).toHaveBeenCalledWith('A'.repeat(16), site.secret);
+      } finally {
+        snapshotOverride = null;
+      }
+    });
+
     it('chiave revocata → 401', async () => {
       await http().get('/public/scuole').set('X-Api-Key', revoked.token).set('Origin', 'https://vecchio.example').expect(401);
     });
@@ -249,7 +264,7 @@ describe('middleware di accesso a /public', () => {
 
   describe('rate limit', () => {
     it('120/min per chiave → 429 no-store con Retry-After, registrato', async () => {
-      for (let i = 0; i < 120; i++) await rateLimit.hit(`key:${site.id}`, 120, 60);
+      for (let i = 0; i < 120; i++) await rateLimit.hit(keyBucket(site.id, LOCAL), 120, 60);
       const res = await http().get('/public/scuole').set('X-Api-Key', site.token).set('Origin', SITE).expect(429).expect('cache-control', 'no-store');
       expect(res.body).toEqual({ errore: expect.any(String) });
       expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1);
@@ -264,12 +279,24 @@ describe('middleware di accesso a /public', () => {
     });
 
     it('chiave con segreto errato conta sull\'IP, non sulla chiave', async () => {
-      for (let i = 0; i < 120; i++) await rateLimit.hit(`key:${site.id}`, 120, 60);
+      for (let i = 0; i < 120; i++) await rateLimit.hit(keyBucket(site.id, LOCAL), 120, 60);
       await http().get('/public/scuole').set('X-Api-Key', `vpa1p.${site.id}.${other.secret}`).set('Origin', SITE).expect(200);
     });
 
+    it('stessa chiave da /24 diversi: contatori separati (nessun tetto globale per chiave)', async () => {
+      for (let i = 0; i < 120; i++) await rateLimit.hit(keyBucket(site.id, '203.0.113.0/24'), 120, 60);
+      const get = (xff: string) => http().get('/public/scuole').set('X-Api-Key', site.token).set('Origin', SITE).set('X-Forwarded-For', xff);
+      await get('203.0.113.9').expect(429);
+      await get('198.51.100.7').expect(200);
+    });
+
+    it('richiesta con chiave contata una sola volta (non anche nel bucket IP senza chiave)', async () => {
+      for (let i = 0; i < 61; i++) await http().get('/public/scuole').set('X-Api-Key', site.token).set('Origin', SITE).expect(200);
+      await http().get('/public/scuole').expect(200);
+    });
+
     it('chiavi diverse hanno contatori separati', async () => {
-      for (let i = 0; i < 120; i++) await rateLimit.hit(`key:${site.id}`, 120, 60);
+      for (let i = 0; i < 120; i++) await rateLimit.hit(keyBucket(site.id, LOCAL), 120, 60);
       await http().get('/public/scuole').set('X-Api-Key', server.token).expect(200);
     });
   });

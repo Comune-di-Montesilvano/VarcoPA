@@ -72,4 +72,17 @@ describe('ConfigCache', () => {
     await expect(c.start(sub)).resolves.toBeUndefined();
     await c.stop();
   });
+
+  it('start: prima lettura fallita → lancia (mai observe di ripiego)', async () => {
+    const c = new ConfigCache({ load: () => Promise.reject(new Error('db giu')) });
+    await expect(c.start(null)).rejects.toThrow('db giu');
+  });
+
+  it('start non attende la subscribe (Redis giu\' all\'avvio: comando in coda per sempre)', async () => {
+    const sub: AccessSubscriber = { subscribe: () => new Promise(() => undefined), unsubscribe: () => new Promise(() => undefined), on: () => undefined };
+    const c = new ConfigCache({ load: async () => ({ mode: 'enforce', keys: [active] }) });
+    await c.start(sub);
+    expect(c.snapshot().mode).toBe('enforce');
+    await c.stop();
+  });
 });

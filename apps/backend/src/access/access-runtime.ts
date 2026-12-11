@@ -80,6 +80,20 @@ export class AccessRuntime {
   }
 }
 
+const QUIT_TIMEOUT_MS = 1000;
+
+/** QUIT con tetto di tempo: con Redis giu' il comando resterebbe in coda, si chiude il socket. */
+export async function quitBounded(client: Pick<Redis, 'quit' | 'disconnect'>, timeoutMs = QUIT_TIMEOUT_MS): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<'timeout'>((ok) => (timer = setTimeout(() => ok('timeout'), timeoutMs)));
+  try {
+    const r = await Promise.race([client.quit().catch(() => 'failed' as const), timeout]);
+    if (r !== 'OK') client.disconnect();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Connessioni Redis dell'api. Il client comandi non accoda mai (enableOfflineQueue
  * false, timeout breve): con Redis giu' il rate limit passa subito alla memoria.
@@ -95,9 +109,7 @@ export function createAccessRuntime(cfg: BootstrapConfig, dataSource: DataSource
     secretBox: new SecretBox(cfg.encryption.keys, cfg.encryption.activeKid),
     redis,
     subscriber,
-    closeRedis: async () => {
-      await Promise.allSettled([redis.quit(), subscriber.quit()]);
-    },
+    closeRedis: () => Promise.all([quitBounded(redis), quitBounded(subscriber)]).then(() => undefined),
   });
   // Eventi persi durante un'interruzione: alla riconnessione si rilegge comunque.
   subscriber.on('ready', () => void runtime.cache.refresh());

@@ -110,9 +110,15 @@ export class ConfigCache {
     return this.refreshing;
   }
 
-  /** Prima lettura, timer di 30 s e iscrizione agli eventi (l'iscrizione fallita non blocca l'avvio). */
+  /**
+   * Prima lettura (lancia se fallisce: mai servire in observe un'installazione
+   * configurata in enforce), timer di 30 s e iscrizione agli eventi. L'iscrizione
+   * non e' attesa: con Redis giu' l'avvio non si blocca; ioredis la ripete alla
+   * riconnessione e il refresh su 'ready' recupera gli eventi persi.
+   */
   async start(subscriber: AccessSubscriber | null): Promise<void> {
-    await this.refresh();
+    const { mode, keys } = await this.source.load();
+    this.current = buildSnapshot(mode, keys);
     this.timer = setInterval(() => void this.refresh(), REFRESH_INTERVAL_MS);
     this.timer.unref();
     if (!subscriber) return;
@@ -120,7 +126,7 @@ export class ConfigCache {
     subscriber.on('message', (channel) => {
       if (channel === ACCESS_CHANGED_CHANNEL || channel === SETTINGS_CHANGED_CHANNEL) void this.refresh();
     });
-    await subscriber
+    subscriber
       .subscribe(ACCESS_CHANGED_CHANNEL, SETTINGS_CHANGED_CHANNEL)
       .catch((err: unknown) => this.logger.warn(`iscrizione a ${ACCESS_CHANGED_CHANNEL} fallita: ${err instanceof Error ? err.message : String(err)}`));
   }
@@ -128,7 +134,8 @@ export class ConfigCache {
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
-    await this.subscriber?.unsubscribe(ACCESS_CHANGED_CHANNEL, SETTINGS_CHANGED_CHANNEL).catch(() => undefined);
+    // Non atteso: con Redis giu' l'unsubscribe resterebbe in coda; la connessione viene chiusa subito dopo.
+    this.subscriber?.unsubscribe(ACCESS_CHANGED_CHANNEL, SETTINGS_CHANGED_CHANNEL).catch(() => undefined);
     await this.refreshing;
   }
 }
