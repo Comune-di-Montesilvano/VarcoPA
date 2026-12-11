@@ -15,6 +15,7 @@ import { AppSettingsService } from '../../settings/app-settings.service.js';
 import { SharedModule } from '../../shared/shared.module.js';
 import { requireTestDatabaseUrl } from '../../test-support/test-database-url.js';
 import { DatasetVersionsService } from '../dataset-versions.service.js';
+import { ScuoleLegacyModule } from './scuole.legacy.module.js';
 import { ScuoleImportService } from './scuole-import.service.js';
 
 /**
@@ -95,7 +96,7 @@ describe('contratto GET /public/scuole (fixture MIUR)', () => {
     await ds.runMigrations();
     const cfg = { trustedProxyCidrs: [] as string[] } as unknown as BootstrapConfig;
     // Moduli reali del listener pubblico, come in main.ts.
-    app = await createSurfaceApp('public', [SharedModule.forRoot({ config: cfg, dataSource: ds }), ...modulesFor('public')], cfg);
+    app = await createSurfaceApp('public', [SharedModule.forRoot({ config: cfg, dataSource: ds }), ...modulesFor('public').filter((m) => m !== ScuoleLegacyModule)], cfg);
   });
   afterAll(async () => {
     try {
