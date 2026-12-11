@@ -9,6 +9,7 @@ import { runMigrationsLocked } from './database/run-migrations.js';
 import { ENTITIES, MIGRATIONS } from './database/schema.list.js';
 import { createSurfaceApp } from './http/create-surface-app.js';
 import { modulesFor } from './http/surface-modules.js';
+import { trustedProxyReport } from './http/trusted-proxy-report.js';
 import type { SurfaceAppRole } from './http/surface.decorator.js';
 import { SharedModule } from './shared/shared.module.js';
 import { createCloseAll } from './shutdown.js';
@@ -62,6 +63,7 @@ async function bootProcess(
 
 function startApi(): Promise<void> {
   return bootProcess(async (cfg, dataSource, apps, afterApps) => {
+    for (const line of trustedProxyReport(cfg)) logger[line.level](line.message);
     // Livello di accesso unico per processo; chiuso dopo i listener e prima del
     // pool DB, cosi' le osservazioni rimaste vengono scritte.
     const access = createAccessRuntime(cfg, dataSource);
