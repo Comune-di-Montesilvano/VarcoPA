@@ -115,7 +115,7 @@ docker compose run --rm --no-deps frontend-admin sh -c "pnpm lint && pnpm typech
 Produzione su **Podman rootless** con stack Portainer da git (`main`) e immagini GHCR `ghcr.io/comune-di-montesilvano/varcopa-backend` (anche per il worker) e `varcopa-frontend-admin`, pubblicate da `release.yml` per ogni tag `vX.Y.Z`: firmate con cosign keyless, con SBOM e provenance SLSA.
 
 1. Sul host, una volta: volume della CA dell'LDAP (istruzioni in `.env.example`, `LDAP_CA_FILE`).
-2. Variabili dello stack da `.env.example`: **ogni segreto generato** con il comando indicato accanto (`APP_ENCRYPTION_KEYS`, `ADMIN_SESSION_KEY`, password Postgres); `IMAGE_TAG` fissato a un tag di release (mai `latest`); `ADMIN_ORIGIN` = URL **https** da cui si apre la console; `LDAP_HOST=ldaps://…`; `TRUSTED_PROXY_CIDRS` verificato sul host reale (mai `0.0.0.0/0`).
+2. Variabili dello stack da `.env.example`: **ogni segreto generato** con il comando indicato accanto (`APP_ENCRYPTION_KEYS`, `ADMIN_SESSION_KEY`, password Postgres); `IMAGE_TAG` fissato a un tag di release (mai `latest`); `ADMIN_ORIGIN` = URL **https** da cui si apre la console; `PUBLISH_ADDR` = l'indirizzo del host su cui il reverse proxy raggiunge VarcoPA e solo quello, `ADMIN_PUBLISH_ADDR` = quello del proxy TLS della console (mai `0.0.0.0`; il default `127.0.0.1` vale solo con il proxy sullo stesso host); `LDAP_HOST=ldaps://…`; `TRUSTED_PROXY_CIDRS` verificato sul host reale (mai `0.0.0.0/0`).
 3. Solo il compose di produzione: `-f docker-compose.yml` (o `COMPOSE_FILE=docker-compose.yml`). Senza, `docker compose up` caricherebbe anche `docker-compose.override.yml` (build locali, LDAP mock, porte del DB).
 4. Prima di aggiornare lo stack: `scripts/verify-images.sh <tag>` (con `CONTAINER_CLI=podman` sul host) verifica firme e attestazioni delle due immagini.
 
@@ -124,7 +124,7 @@ podman compose -f docker-compose.yml --env-file .env pull
 podman compose -f docker-compose.yml --env-file .env up -d
 ```
 
-Porte sull'host: listener pubblico su `PUBLISH_ADDR:PUBLIC_PORT_HOST` (default `127.0.0.1:20001`, la porta del vecchio container, verso il reverse proxy); console admin su `ADMIN_PUBLISH_ADDR:ADMIN_PORT_HOST` (default `127.0.0.1:20002`, solo LAN/VPN, dietro un proxy TLS che imposta `X-Forwarded-Proto`). Il listener admin del backend non è mai pubblicato. Le migrazioni del database girano all'avvio del backend.
+Porte sull'host: listener pubblico su `PUBLISH_ADDR:PUBLIC_PORT_HOST` (default `127.0.0.1:20001`; durante il cutover `20003`, perché la 20001 resta al vecchio container, vedi [docs/cutover-scuole.md](docs/cutover-scuole.md)); console admin su `ADMIN_PUBLISH_ADDR:ADMIN_PORT_HOST` (default `127.0.0.1:20002`, solo LAN/VPN, dietro un proxy TLS che imposta `X-Forwarded-Proto`). Il listener admin del backend non è mai pubblicato. Le migrazioni del database girano all'avvio del backend.
 
 ## Sicurezza
 

@@ -10,6 +10,8 @@ Apri una [issue](https://github.com/Comune-di-Montesilvano/VarcoPA/issues) indic
 
 Tutte le modifiche a `main` passano da pull request, con merge solo a check verdi: il check richiesto è `tests` (lint e type-check, unit, integration, e2e), affiancato dai controlli di `security.yml`.
 
+Per i maintainer: il ruleset di `main` con il check `tests` richiesto e l'opzione «Allow auto-merge» vanno attivati **prima** di salvare i secret del bot (`BOT_CLIENT_ID`/`BOT_PRIVATE_KEY`): le PR di Dependabot e dell'autofix usano l'auto-merge, che senza check richiesti unirebbe subito PR non testate.
+
 Prima di aprire una PR:
 
 1. I test passano (comandi in [README.md](README.md#sviluppo): `pnpm test:unit` e `pnpm test:integration` nel container del backend, test del frontend-admin, `node --test scripts/...` per gli script di CI e sicurezza).

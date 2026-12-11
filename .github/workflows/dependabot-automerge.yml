@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
-# Minor/patch di dependabot: auto-merge (GitHub) appena i required check sono verdi; la PR
-# entra nella merge queue di main, che la rimette in pari con main e rilancia i check prima
-# del merge (nessun job "update-behind" da mantenere).
+# Minor/patch di dependabot: auto-merge (GitHub), che aspetta i required check del ruleset
+# di main (oggi `tests`): il merge avviene solo quando sono verdi. Senza ruleset con check
+# richiesto l'auto-merge unirebbe subito la PR non testata: ruleset prima dei secret del bot.
+# Con una merge queue futura la PR vi entrerebbe e i check girerebbero sul commit unito.
 # Major: nessuna azione, la PR resta aperta come promemoria per l'upgrade manuale.
 # Il solo cambio di digest sullo stesso tag (node:26-alpine@sha256:a -> @sha256:b, patch
 # dell'immagine base) va in auto-merge: fetch-metadata lascia update-type vuoto (null).
@@ -54,8 +55,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        # Con la merge queue il metodo (squash) lo decide il ruleset di main.
-        run: gh pr merge --auto "$PR_URL"
+        # Squash (nessuna merge queue oggi: senza metodo gh rifiuta il comando non interattivo).
+        run: gh pr merge --auto --squash "$PR_URL"
 
       - name: Major lasciata manuale
         if: steps.app.outcome == 'skipped'

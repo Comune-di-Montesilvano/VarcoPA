@@ -358,12 +358,14 @@ jobs:
           APP: ${{ matrix.app }}
           DIGEST: ${{ steps.build.outputs.digest }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIVY_OUTCOME: ${{ steps.trivy.outcome }}
+          NONREG_OUTCOME: ${{ steps.nonreg.outcome }}
         run: |
           set -euo pipefail
           TITLE="Vulnerabilità non risolvibile con un rebuild ($APP)"
           table=$(trivy image --quiet --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
             --ignorefile .trivyignore.yaml --format table "$IMAGE@$DIGEST" 2>&1 || true)
-          if [[ "${{ steps.trivy.outcome }}" == "failure" || "${{ steps.nonreg.outcome }}" == "failure" ]]; then
+          if [[ "$TRIVY_OUTCOME" == "failure" || "$NONREG_OUTCOME" == "failure" ]]; then
             esito="La pubblicazione è stata fermata: l'immagine ricostruita ha vulnerabilità HIGH/CRITICAL con fix che la versione pubblicata non aveva (regressione), oppure è un tag di versione. Resta pubblicata l'immagine precedente."
           else
             esito="La nuova \`latest\` è stata pubblicata (nessuna regressione), ma contiene ancora vulnerabilità HIGH/CRITICAL con fix: il fix non è ancora nelle immagini base o nei mirror dei pacchetti."

@@ -23,7 +23,10 @@ docker compose run --rm --no-deps frontend-admin pnpm test
 docker compose run --rm --no-deps frontend-admin sh -c "pnpm lint && pnpm typecheck"
 docker compose up -d                                       # dev: console http://localhost:3000 (admin/admin, LDAP mock)
 bash e2e/run.sh                                            # E2E Playwright (anche in CI, job e2e)
-node --test scripts/compare scripts/ci/test scripts/security/test
+# test degli script (in CI nel job unit). Niente Node sull'host: in un container, immagine
+# Debian (release-notes.sh richiede bash). scripts/ci/test/compose-prod.test.mjs richiede anche
+# il pacchetto `yaml` del workspace installato per Linux: in pratica lo esegue la CI.
+docker run --rm -v "$PWD:/w" -w /w node:26 node --test scripts/compare scripts/security/test scripts/ci/test/release-notes.test.mjs
 ```
 
 Validazione dei workflow e di `publiccode.yml` (stesse versioni della CI):

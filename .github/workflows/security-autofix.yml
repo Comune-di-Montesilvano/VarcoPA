@@ -209,15 +209,17 @@ jobs:
       - name: Analisi e correzioni
         id: fix
         if: steps.mode.outputs.mode != 'wait'
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
         run: |
           set -euo pipefail
           mapfile -t images < "$W/images.args"
           args=(--pnpm "$W/audit.json" "${images[@]}" --state "$W/state.json" --out "$W/summary.json")
           [ -n "$FORCE" ] && args+=(--force "$FORCE")
           # La modalita' split parte sempre da un'analisi senza modifiche: le PR si fanno dopo, una per pacchetto.
-          if [ "$DRY_RUN" = "true" ] || [ "${{ steps.mode.outputs.mode }}" = "split" ]; then args+=(--dry-run); fi
+          if [ "$DRY_RUN" = "true" ] || [ "$MODE" = "split" ]; then args+=(--dry-run); fi
           node scripts/security/autofix.mjs "${args[@]}"
-          MODE="${{ steps.mode.outputs.mode }}" node --input-type=module -e '
+          node --input-type=module -e '
             import { readFileSync, appendFileSync } from "node:fs";
             import { shouldSplit } from "./scripts/security/autofix.mjs";
             const s = JSON.parse(readFileSync(process.argv[1], "utf8"));
@@ -253,7 +255,7 @@ jobs:
             --message "fix(deps): correzioni di sicurezza $date"
           url=$(gh pr create -R "$REPO" --base main --head "$branch" \
             --title "fix(deps): correzioni di sicurezza $date" --body "$body"$'\n\n'"$markers")
-          gh pr merge --auto "$url"
+          gh pr merge --auto --squash "$url"
           echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$REPLACE" ]; then
             gh pr close "$REPLACE" -R "$REPO" --delete-branch --comment "Sostituita da $url (nuove correzioni di sicurezza): chiusa da \`security-autofix.yml\`."
@@ -290,7 +292,7 @@ jobs:
             body=$(node -e 'console.log(require(process.argv[1]).prBody)' "$PWD/$W/one.json")
             url=$(gh pr create -R "$REPO" --base main --head "$branch" \
               --title "fix(deps): correzione di sicurezza $pkg $ver" --body "$body"$'\n\n'"<!-- autofix-fix $pkg@$ver -->")
-            gh pr merge --auto "$url"
+            gh pr merge --auto --squash "$url"
             echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
           done 3< "$W/split.txt"
           if [ -n "$REPLACE" ]; then

@@ -12,6 +12,7 @@ Da fare una volta, sul server di produzione (Podman rootless, stack Portainer da
 - [ ] **`IMAGE_TAG` fissato a un tag di release** (`vX.Y.Z`), mai `latest`; prima di ogni aggiornamento `CONTAINER_CLI=podman scripts/verify-images.sh <tag>`.
 - [ ] **Segreti generati** con i comandi di `.env.example` (`APP_ENCRYPTION_KEYS`, `ADMIN_SESSION_KEY`, password Postgres); mai i valori di esempio (il backend li rifiuta in production).
 - [ ] **`ADMIN_ORIGIN`** = URL **https** da cui si apre la console (cookie di sessione `Secure`); il proxy TLS davanti alla console imposta `X-Forwarded-Proto: https`.
+- [ ] **Porta pubblica solo verso il proxy** (spec §5.4.5): `PUBLISH_ADDR` = l'indirizzo del host su cui il reverse proxy raggiunge VarcoPA, e solo quello (il default `127.0.0.1` va bene solo se il proxy gira sullo stesso host); `ADMIN_PUBLISH_ADDR` = l'indirizzo da cui la raggiunge il proxy TLS della console (LAN/VPN). Mai `0.0.0.0`; in alternativa firewall del host che ammette solo il proxy. Verifica: dal proxy `curl -i http://<PUBLISH_ADDR>:<PUBLIC_PORT_HOST>/public/healthz` → `204`, da un'altra macchina della LAN connessione rifiutata.
 - [ ] **Listener admin mai pubblicato**: sul host sono in ascolto solo `PUBLISH_ADDR:PUBLIC_PORT_HOST` (listener pubblico) e `ADMIN_PUBLISH_ADDR:ADMIN_PORT_HOST` (console, solo LAN/VPN). Verifica: `ss -ltnp` sul host e `podman port <container backend>` (solo `8080/tcp`).
 - [ ] **IP sorgente dietro Podman rootless** (spec §5.4.5). Il backend vede come peer TCP del listener pubblico:
   - con **pasta** (default di Podman 5) l'IP reale del proxy;
@@ -21,9 +22,9 @@ Da fare una volta, sul server di produzione (Podman rootless, stack Portainer da
 - [ ] **Default route dei container su due reti**: `backend` (rete dati `internal` + `varcopa-net`) e `worker` (rete dati + `varcopa-worker`) devono uscire dalla rete esterna (netavark). Verifica: `podman exec <container> ip route` mostra `default via` il gateway della rete esterna, non della rete dati; in pratica il primo import MIUR riesce (worker) e il login LDAP riesce (backend).
 - [ ] Volume della CA LDAP preparato (`.env.example`, `LDAP_CA_FILE`) e login admin LDAP riuscito con un utente di un gruppo `admin`.
 
-### Coesistenza con il vecchio container
+### Porta durante il cutover
 
-Il listener pubblico di VarcoPA si pubblica di default sulla porta **20001**, quella del vecchio container: a regime il proxy instrada tutto lì. Finché il vecchio container resta acceso (passi 1–3) i due non possono condividere la porta: VarcoPA parte con una porta temporanea (es. `PUBLIC_PORT_HOST=20003`) e la richiesta al proxy del passo 2 indica quella; al passo 4, spento il vecchio container, VarcoPA torna su 20001 (`PUBLIC_PORT_HOST=20001`, redeploy dello stack) e il proxy instrada i quattro path su 20001.
+Il vecchio container occupa la porta **20001** del host e deve restare acceso (e poi fermo ma non rimosso) durante il cutover: VarcoPA gira per **tutto il cutover** con `PUBLIC_PORT_HOST=20003` e il proxy viene puntato su `<PUBLISH_ADDR>:20003` per tutti e quattro i path (`/public` e `/private` al passo 2, `/scuole.php` e `/api/scuole.php` al passo 4). Nessun cambio di porta durante il cutover (sarebbe un disservizio di `/public`). Dopo la dismissione del vecchio container restare su 20003 va bene; spostarsi su 20001 è facoltativo e richiede una finestra concordata con il gestore del proxy (redeploy con `PUBLIC_PORT_HOST=20001` e cambio di destinazione dei quattro path nello stesso momento).
 
 ## 1. VarcoPA in esercizio, dati e chiave del sito
 
@@ -37,14 +38,17 @@ Il listener pubblico di VarcoPA si pubblica di default sulla porta **20001**, qu
 Con `scripts/compare/compare-legacy.mjs` (Node puro, nessuna dipendenza) contro l'**istanza di produzione** di VarcoPA, raggiunta direttamente sulla porta del host, e il legacy ancora in servizio. Prerequisito: VarcoPA ha importato lo stesso URL MIUR del legacy. La chiave va **in variabile d'ambiente, mai come argomento** (finirebbe nella history e nell'elenco dei processi):
 
 ```bash
-# sul host di produzione, dalla cartella del repo (niente Node sull'host: container usa e getta)
+# sul host di produzione, dalla cartella del repo. Niente Node sull'host: il Node
+# dell'immagine backend gia' verificata (verify-images.sh) e in esercizio.
+# stessi valori delle variabili dello stack Portainer
+IMAGE_TAG=vX.Y.Z PUBLISH_ADDR=<indirizzo verso il proxy> PUBLIC_PORT_HOST=20003
 read -rs VARCOPA_API_KEY; export VARCOPA_API_KEY
-podman run --rm --network host -e VARCOPA_API_KEY \
+podman run --rm --network host --entrypoint node -e VARCOPA_API_KEY \
   -v "$PWD/scripts/compare:/compare:ro" \
-  docker.io/library/node:26-alpine \
-  node /compare/compare-legacy.mjs \
+  "ghcr.io/comune-di-montesilvano/varcopa-backend:${IMAGE_TAG}" \
+  /compare/compare-legacy.mjs \
     https://api.comune.montesilvano.pe.it/scuole.php \
-    http://127.0.0.1:20003/public/scuole       # porta temporanea, vedi sopra
+    "http://${PUBLISH_ADDR}:${PUBLIC_PORT_HOST}/public/scuole"
 echo "exit=$?"
 ```
 
@@ -64,7 +68,7 @@ Differenze **volute**, note e non segnalate come errore dalle query dello script
 
 Testo da inviare (adattare porte e indirizzo del host):
 
-> Per `api.comune.montesilvano.pe.it` chiediamo di instradare verso il nuovo servizio VarcoPA (host `<IP del server>`, porta `20001`; temporaneamente `20003` finché il vecchio container è acceso) i path:
+> Per `api.comune.montesilvano.pe.it` chiediamo di instradare verso il nuovo servizio VarcoPA (host `<PUBLISH_ADDR>`, porta `20003`; il vecchio container resta sulla `20001`) i path:
 >
 > - `/public` e `/private` (prefissi, con tutto ciò che segue) — **subito** (passo 2);
 > - `/scuole.php` e `/api/scuole.php` — **al nostro segnale** (passo 4), al posto del vecchio container.
@@ -79,7 +83,7 @@ Limiti noti del proxy, da tenere presenti nelle verifiche: **sostituisce il body
 2. [ ] **Proxy: `/public` e `/private` verso VarcoPA.** Il vecchio container resta acceso e continua a servire `/scuole.php`.
    Verifica: `curl -i https://api.comune.montesilvano.pe.it/public/healthz` → `204`; `curl -i -H "X-Api-Key: $VARCOPA_API_KEY" -H "Origin: https://www.comune.montesilvano.pe.it" "https://api.comune.montesilvano.pe.it/public/scuole?citta=MONTESILVANO"` → `200` con un array e `Access-Control-Allow-Origin`. Ripetere qui la verifica dell'IP sorgente del passo 0 attraverso il proxy.
 3. [ ] **Form del sito aggiornati** dalla redazione: Data Source URL `https://api.comune.montesilvano.pe.it/public/scuole`, header `X-Api-Key` con la chiave del sito (configurazione completa nel README, «Configurazione di un componente Select di form.io»). Verifica: ogni form carica l'elenco dal dominio del sito, nessun errore CORS nella console del browser, nessuna nuova riga per l'origine del sito in *Accessi non autorizzati*.
-4. [ ] **Proxy: `/scuole.php` e `/api/scuole.php` verso VarcoPA** (risposta `410` + registrazione). **Vecchio container spento ma non rimosso** (vedi Rollback). Se VarcoPA era su porta temporanea, riportarlo su 20001 prima di questo passo.
+4. [ ] **Proxy: `/scuole.php` e `/api/scuole.php` verso VarcoPA** (risposta `410` + registrazione). **Vecchio container spento ma non rimosso** (vedi Rollback). VarcoPA resta su 20003: nessun cambio di porta.
    Verifica: `curl -i https://api.comune.montesilvano.pe.it/scuole.php` → `410`; la chiamata compare in *Client legacy*.
 5. [ ] **Client legacy**: dalla vista *Client legacy* si trovano i client non censiti e si censiscono («Censisci» crea o aggiorna una chiave con quell'origine). Quando la vista resta vuota per il periodo deciso dall'admin, si chiede al gestore del proxy di **togliere la regola `/scuole.php`**.
 
@@ -95,7 +99,7 @@ Limiti noti del proxy, da tenere presenti nelle verifiche: **sostituisce il body
 Fino a quando VarcoPA non è stabile il vecchio container resta **fermo ma non rimosso** (immagine e configurazione intatte).
 
 - Problema dopo il passo 2 o 3: chiedere al gestore del proxy di riportare `/public` e `/private` alla configurazione precedente; i form già aggiornati vanno riportati al vecchio URL.
-- Problema dopo il passo 4: riavviare il vecchio container (sulla porta 20001, quindi prima fermare VarcoPA o riportarlo sulla porta temporanea) e chiedere di instradare di nuovo `/scuole.php` e `/api/scuole.php` verso di esso.
+- Problema dopo il passo 4: riavviare il vecchio container (porta 20001, libera perché VarcoPA è su 20003) e chiedere di instradare di nuovo `/scuole.php` e `/api/scuole.php` (e se serve `/public`) verso `20001`.
 - Problema dopo il passo 5 (obbligatoria): «Torna a osservazione» in *Accessi non autorizzati* ripristina subito il servizio ai client senza chiave, senza toccare il proxy.
 - Aggiornamento di VarcoPA difettoso: rimettere in `IMAGE_TAG` il tag precedente e ridistribuire lo stack. Un import difettoso si annulla dalla console (*Import*, rollback alla versione precedente) senza interrompere le letture.
 
