@@ -1,0 +1,192 @@
+import { BlockList, isIP } from 'node:net';
+
+export type Role = 'public' | 'private' | 'admin';
+
+export interface BootstrapConfig {
+  nodeEnv: 'development' | 'test' | 'production';
+  ports: { public: number; private: number | null; admin: number }; // private null = stessa porta di public
+  encryption: { keys: Map<string, Buffer>; activeKid: string };
+  sessionKey: Buffer;
+  adminOrigin: string;
+  trustedProxyCidrs: string[];
+  privateAllowedCidrs: string[];
+  egressInternalAllow: string[];
+  databaseUrl: string;
+  redisUrl: string;
+  ldap: {
+    url: string;
+    mock: boolean;
+    bindDn: string;
+    bindPassword: string;
+    baseDn: string;
+    groupRoles: Record<string, 'admin' | 'viewer'>;
+    caFile: string | null;
+  };
+}
+
+export class BootstrapConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BootstrapConfigError';
+  }
+}
+
+const KEY_BYTES = 32;
+const SESSION_KEY_MIN_BYTES = 48;
+
+function fail(message: string): never {
+  throw new BootstrapConfigError(message);
+}
+
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const v = env[name]?.trim();
+  if (!v) fail(`Variabile d'ambiente obbligatoria mancante: ${name}`);
+  return v;
+}
+
+function decodeBase64(name: string, value: string): Buffer {
+  const v = value.trim();
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) fail(`${name}: valore non in formato base64`);
+  return Buffer.from(v, 'base64');
+}
+
+function list(env: NodeJS.ProcessEnv, name: string, sep = ','): string[] {
+  return (env[name] ?? '')
+    .split(sep)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function parsePort(env: NodeJS.ProcessEnv, name: string, fallback: number): number;
+function parsePort(env: NodeJS.ProcessEnv, name: string, fallback: null): number | null;
+function parsePort(env: NodeJS.ProcessEnv, name: string, fallback: number | null): number | null {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) fail(`${name}: porta non valida "${raw}"`);
+  const n = Number(raw);
+  if (n < 1 || n > 65535) fail(`${name}: porta fuori intervallo (1-65535): ${n}`);
+  return n;
+}
+
+function validateCidr(name: string, cidr: string): void {
+  const [addr, prefix, ...rest] = cidr.split('/');
+  const family = isIP(addr ?? '');
+  if (family === 0 || prefix === undefined || rest.length > 0 || !/^\d+$/.test(prefix)) {
+    fail(`${name}: CIDR non valido "${cidr}"`);
+  }
+  const max = family === 4 ? 32 : 128;
+  if (Number(prefix) > max) fail(`${name}: prefisso CIDR non valido "${cidr}"`);
+  // Verifica finale con la stessa implementazione usata a runtime.
+  try {
+    new BlockList().addSubnet(addr, Number(prefix), family === 4 ? 'ipv4' : 'ipv6');
+  } catch {
+    fail(`${name}: CIDR non valido "${cidr}"`);
+  }
+}
+
+function cidrList(env: NodeJS.ProcessEnv, name: string): string[] {
+  const items = list(env, name);
+  for (const c of items) validateCidr(name, c);
+  return items;
+}
+
+function parseEncryption(env: NodeJS.ProcessEnv): BootstrapConfig['encryption'] {
+  const raw = required(env, 'APP_ENCRYPTION_KEYS');
+  const keys = new Map<string, Buffer>();
+  for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const idx = entry.indexOf(':');
+    if (idx <= 0) fail(`APP_ENCRYPTION_KEYS: voce non valida (atteso kid:base64)`);
+    const kid = entry.slice(0, idx).trim();
+    if (keys.has(kid)) fail(`APP_ENCRYPTION_KEYS: kid duplicato "${kid}"`);
+    const key = decodeBase64('APP_ENCRYPTION_KEYS', entry.slice(idx + 1));
+    if (key.length !== KEY_BYTES) {
+      fail(`APP_ENCRYPTION_KEYS: la chiave "${kid}" deve essere di ${KEY_BYTES} byte (trovati ${key.length})`);
+    }
+    keys.set(kid, key);
+  }
+  if (keys.size === 0) fail('APP_ENCRYPTION_KEYS: nessuna chiave definita');
+  const activeKid = required(env, 'APP_ENCRYPTION_ACTIVE_KID');
+  if (!keys.has(activeKid)) {
+    fail(`APP_ENCRYPTION_ACTIVE_KID: il kid "${activeKid}" non e' presente in APP_ENCRYPTION_KEYS`);
+  }
+  return { keys, activeKid };
+}
+
+function parseGroupRoles(env: NodeJS.ProcessEnv): Record<string, 'admin' | 'viewer'> {
+  const out: Record<string, 'admin' | 'viewer'> = {};
+  for (const entry of list(env, 'LDAP_GROUP_ROLES', ';')) {
+    // I DN contengono "=": il ruolo e' dopo l'ultimo "=".
+    const idx = entry.lastIndexOf('=');
+    const dn = idx > 0 ? entry.slice(0, idx).trim() : '';
+    const role = idx > 0 ? entry.slice(idx + 1).trim() : '';
+    if (!dn || (role !== 'admin' && role !== 'viewer')) {
+      fail(`LDAP_GROUP_ROLES: voce non valida "${entry}" (atteso DN=admin|viewer)`);
+    }
+    out[dn] = role;
+  }
+  return out;
+}
+
+export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
+  const nodeEnv = env['NODE_ENV'] ?? 'development';
+  if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
+    fail(`NODE_ENV non valido: "${nodeEnv}"`);
+  }
+  const isProd = nodeEnv === 'production';
+
+  const ports = {
+    public: parsePort(env, 'PUBLIC_PORT', 8080),
+    private: parsePort(env, 'PRIVATE_PORT', null),
+    admin: parsePort(env, 'ADMIN_PORT', 8082),
+  };
+  if (ports.private !== null && ports.private === ports.public) {
+    fail('PRIVATE_PORT non puo\' coincidere con PUBLIC_PORT (lasciarla vuota per usare la stessa porta)');
+  }
+  if (ports.admin === ports.public || ports.admin === ports.private) {
+    fail('ADMIN_PORT deve essere diversa da PUBLIC_PORT e PRIVATE_PORT');
+  }
+
+  const encryption = parseEncryption(env);
+
+  const sessionKey = decodeBase64('ADMIN_SESSION_KEY', required(env, 'ADMIN_SESSION_KEY'));
+  if (sessionKey.length < SESSION_KEY_MIN_BYTES) {
+    fail(`ADMIN_SESSION_KEY: servono almeno ${SESSION_KEY_MIN_BYTES} byte (trovati ${sessionKey.length})`);
+  }
+
+  const adminOrigin = required(env, 'ADMIN_ORIGIN');
+  try {
+    const u = new URL(adminOrigin);
+    if (u.origin !== adminOrigin) fail('ADMIN_ORIGIN: deve essere un origin (schema://host[:porta]) senza path');
+  } catch (e) {
+    if (e instanceof BootstrapConfigError) throw e;
+    fail(`ADMIN_ORIGIN: URL non valido "${adminOrigin}"`);
+  }
+
+  const ldapHost = required(env, 'LDAP_HOST');
+  const mock = ldapHost === 'mock';
+  if (isProd && mock) fail('In production LDAP_HOST=mock non e\' consentito');
+  if (!mock && !/^ldaps?:\/\//.test(ldapHost)) fail('LDAP_HOST: atteso mock oppure URL ldaps://host:porta');
+  if (isProd && !ldapHost.startsWith('ldaps://')) fail('In production LDAP_HOST deve usare ldaps:// (TLS obbligatorio)');
+
+  return {
+    nodeEnv,
+    ports,
+    encryption,
+    sessionKey,
+    adminOrigin,
+    trustedProxyCidrs: cidrList(env, 'TRUSTED_PROXY_CIDRS'),
+    privateAllowedCidrs: cidrList(env, 'PRIVATE_ALLOWED_CIDRS'),
+    egressInternalAllow: list(env, 'EGRESS_INTERNAL_ALLOW'),
+    databaseUrl: required(env, 'DATABASE_URL'),
+    redisUrl: required(env, 'REDIS_URL'),
+    ldap: {
+      url: ldapHost,
+      mock,
+      bindDn: mock ? (env['LDAP_BIND_DN'] ?? '') : required(env, 'LDAP_BIND_DN'),
+      bindPassword: mock ? (env['LDAP_BIND_PASSWORD'] ?? '') : required(env, 'LDAP_BIND_PASSWORD'),
+      baseDn: mock ? (env['LDAP_BASE_DN'] ?? '') : required(env, 'LDAP_BASE_DN'),
+      groupRoles: parseGroupRoles(env),
+      caFile: env['LDAP_CA_FILE']?.trim() || null,
+    },
+  };
+}
