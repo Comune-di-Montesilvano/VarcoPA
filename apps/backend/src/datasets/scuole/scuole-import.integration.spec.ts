@@ -147,8 +147,9 @@ describe('ScuoleImportService', () => {
     expect(b.status).toBe('failed');
     expect(b.errorKind).toBe('format');
     expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
-    expect(await countRows(b.versionId)).toBe(0);
-    expect(await versionStatus(b.versionId)).toBe('failed');
+    // La versione nasce solo dopo download e parsing riusciti.
+    expect(b.versionId).toBeNull();
+    expect(await countVersions()).toBe(1);
     const [run] = await ds.query('select status, error from import_runs where id = $1', [b.runId]);
     expect(run.status).toBe('failed');
   });
@@ -214,13 +215,81 @@ describe('ScuoleImportService', () => {
     expect(n).toBe(3 * FIXTURE_VALID);
   });
 
-  it('prune: una serie di import falliti non elimina le versioni per il rollback', async () => {
+  it('prune: una serie di versioni fallite non elimina le versioni per il rollback', async () => {
     const a = await svc.run('manual', serve(fixture));
     await svc.run('manual', serve(fixture));
-    for (let i = 0; i < 5; i++) await svc.run('manual', serve(Buffer.from('{')));
+    for (let i = 0; i < 5; i++) {
+      await ds.query(`insert into dataset_versions (dataset, status, error) values ('scuole', 'failed', 'x')`);
+    }
+    await versions.prune('scuole', 3);
     const statuses: { status: string }[] = await ds.query(`select status from dataset_versions`);
     expect(statuses.filter((s) => s.status === 'failed')).toHaveLength(3);
     expect(await versions.rollback('scuole', 't')).toBe(a.versionId);
+  });
+
+  it('keepVersions = 1: la versione in attesa sopravvive, minimo 2 versioni utili', async () => {
+    await settings.set('datasets.keepVersions', 1, 'test');
+    const a = await svc.run('manual', serve(fixture));
+    const b = await svc.run('manual', serve(firstN(fixture, 5)));
+    expect(b.status).toBe('pending_confirmation');
+    expect(await versionStatus(b.versionId)).toBe('pending_confirmation');
+    expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
+    const [run] = await ds.query('select status, version_id from import_runs where id = $1', [b.runId]);
+    expect(run).toEqual({ status: 'pending_confirmation', version_id: b.versionId });
+    for (let i = 0; i < 3; i++) expect((await svc.run('manual', serve(fixture))).status).toBe('succeeded');
+    const kept: { n: number }[] = await ds.query(
+      `select count(*)::int as n from dataset_versions where status in ('active', 'superseded')`,
+    );
+    expect(kept[0]!.n).toBe(2);
+  });
+
+  it('un import interrotto (staging e run running residui) viene chiuso al run successivo', async () => {
+    const a = await svc.run('manual', serve(fixture));
+    const [leftover] = await ds.query(
+      `insert into dataset_versions (dataset, status) values ('scuole', 'staging') returning id`,
+    );
+    await ds.query(
+      `insert into scuole (version_id, codice_scuola, nome_scuola)
+       select $1, codice_scuola, nome_scuola from scuole where version_id = $2`,
+      [leftover.id, a.versionId],
+    );
+    const [stuck] = await ds.query(
+      `insert into import_runs (dataset, trigger, status) values ('scuole', 'cron', 'running') returning id`,
+    );
+    const b = await svc.run('manual', serve(fixture));
+    expect(b.status).toBe('succeeded');
+    expect(await versionStatus(leftover.id)).toBe('failed');
+    expect(await countRows(leftover.id)).toBe(0);
+    const [run] = await ds.query('select status, error, finished_at from import_runs where id = $1', [stuck.id]);
+    expect(run).toMatchObject({ status: 'failed', error: 'interrotto' });
+    expect(run.finished_at).not.toBeNull();
+  });
+
+  it("sblocco fallito: esito invariato, connessione scartata, lock non trattenuto", async () => {
+    const original = ds.createQueryRunner.bind(ds);
+    let destroy: ReturnType<typeof vi.fn> | undefined;
+    const spy = vi.spyOn(ds, 'createQueryRunner').mockImplementationOnce((...args) => {
+      const qr = original(...args);
+      const query = qr.query.bind(qr);
+      qr.query = ((sql: string, params?: unknown[]) =>
+        sql.includes('pg_advisory_unlock')
+          ? Promise.reject(new Error('unlock ko'))
+          : query(sql, params)) as typeof qr.query;
+      destroy = vi.spyOn(qr as unknown as { releasePostgresConnection(e?: Error): Promise<void> }, 'releasePostgresConnection') as unknown as ReturnType<typeof vi.fn>;
+      return qr;
+    });
+    try {
+      const o = await svc.run('manual', serve(fixture));
+      expect(o.status).toBe('succeeded');
+      expect(destroy).toHaveBeenCalledWith(expect.any(Error));
+    } finally {
+      spy.mockRestore();
+    }
+    // Chiusa la sessione, il lock cade: un nuovo import parte.
+    await vi.waitFor(async () => expect((await svc.run('manual', serve(fixture))).status).toBe('succeeded'), {
+      timeout: 5000,
+      interval: 100,
+    });
   });
 
   it('prune usa datasets.keepVersions', async () => {
@@ -234,7 +303,9 @@ describe('ScuoleImportService', () => {
     const b = await svc.run('cron', () => Promise.reject(new EgressError('network', 'down')));
     expect(b.status).toBe('failed');
     expect(b.errorKind).toBe('download');
+    expect(b.versionId).toBeNull();
     expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
+    expect(await countVersions()).toBe(1);
     expect(isRetryable(b)).toBe(true);
   });
 

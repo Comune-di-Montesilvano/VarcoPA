@@ -38,6 +38,17 @@ describe('createImportProcessor', () => {
     }
   });
 
+  it('eccezione inattesa da run: errore registrato, UnrecoverableError (nessun retry)', async () => {
+    const logError = vi.fn();
+    const run = vi.fn(async () => {
+      throw new Error('connection terminated');
+    });
+    await expect(
+      createImportProcessor({ run }, logError)(job({ dataset: 'scuole', trigger: 'cron' })),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(logError).toHaveBeenCalledWith(expect.stringContaining('connection terminated'));
+  });
+
   it('dati del job non validi: errore non ritentabile', async () => {
     const run = vi.fn();
     for (const data of [{ dataset: 'altro', trigger: 'cron' }, { dataset: 'scuole', trigger: 'boh' }, null]) {

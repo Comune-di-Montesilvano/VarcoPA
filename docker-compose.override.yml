@@ -53,8 +53,11 @@ services:
       - varcopa-net
 
   # Worker degli import (stessa immagine, ROLE=worker): nessuna porta pubblicata.
+  # stop_grace_period: un import in corso ha tempo di chiudersi (stesso valore
+  # da riportare nel compose di produzione).
   worker:
     image: varcopa/backend:dev
+    stop_grace_period: 2m
     build:
       context: .
       dockerfile: apps/backend/Dockerfile.dev

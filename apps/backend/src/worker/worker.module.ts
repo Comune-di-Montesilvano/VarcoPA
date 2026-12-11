@@ -33,6 +33,10 @@ export class RedisConnections implements OnApplicationShutdown {
   constructor(url: string) {
     this.bull = new Redis(url, { maxRetriesPerRequest: null });
     this.subscriber = new Redis(url, { maxRetriesPerRequest: null });
+    // Senza listener 'error' ioredis stampa "Unhandled error event"; si riconnette da solo.
+    const logger = new Logger('Redis');
+    this.bull.on('error', (err: Error) => logger.error(`connessione BullMQ: ${err.message}`));
+    this.subscriber.on('error', (err: Error) => logger.error(`connessione subscriber: ${err.message}`));
   }
 
   async onApplicationShutdown(): Promise<void> {

@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
-import type { AppSettingsService } from '../../settings/app-settings.service.js';
+import { SETTING_DEFAULTS, type AppSettingsService } from '../../settings/app-settings.service.js';
 import { DatasetVersionsService } from '../dataset-versions.service.js';
 import { EgressError, MIUR_FETCH_DEFAULTS, safeFetch, validateSourceUrl, type EgressReason } from '../egress/safe-fetch.js';
 import type { ImportTrigger } from '../import-queue.js';
@@ -34,6 +34,7 @@ export interface ScuoleImportOptions {
 const DATASET = 'scuole';
 const LOCK_KEY = 'import:scuole';
 const BATCH = 1000;
+const MIN_KEEP_VERSIONS = 2;
 const COLUMNS: readonly (keyof ScuolaRow)[] = [
   'codice_scuola',
   'nome_scuola',
@@ -91,6 +92,7 @@ export class ScuoleImportService {
     const fetch = fetcher ?? ((url: string) => safeFetch(url, { ...MIUR_FETCH_DEFAULTS, internalAllow: this.opts.internalAllow }));
     // Advisory lock di sessione: acquisito e rilasciato sulla STESSA connessione.
     const qr = this.ds.createQueryRunner();
+    let broken: Error | undefined;
     await qr.connect();
     try {
       const [{ locked }] = (await qr.query('select pg_try_advisory_lock(hashtext($1)) as locked', [LOCK_KEY])) as [
@@ -100,10 +102,54 @@ export class ScuoleImportService {
       try {
         return await this.runLocked(qr, trigger, fetch);
       } finally {
-        await qr.query('select pg_advisory_unlock(hashtext($1))', [LOCK_KEY]);
+        // Best effort: non maschera l'esito. Se lo sblocco fallisce la connessione
+        // viene distrutta (il lock di sessione cade con lei) invece di tornare al pool.
+        try {
+          await qr.query('select pg_advisory_unlock(hashtext($1))', [LOCK_KEY]);
+        } catch (err) {
+          broken = err instanceof Error ? err : new Error(String(err));
+          this.logger.error(`rilascio del lock import fallito, connessione scartata: ${broken.message}`);
+        }
       }
     } finally {
-      await qr.release();
+      await this.releaseRunner(qr, broken);
+    }
+  }
+
+  /**
+   * Con `broken` la connessione e' restituita al pool con errore: pg-pool la
+   * chiude invece di riusarla. `release(err)` non e' esposto dai tipi TypeORM.
+   */
+  private async releaseRunner(qr: QueryRunner, broken: Error | undefined): Promise<void> {
+    try {
+      const destroy = (qr as unknown as { releasePostgresConnection?: (err: Error) => Promise<void> })
+        .releasePostgresConnection;
+      if (broken !== undefined && typeof destroy === 'function') await destroy.call(qr, broken);
+      else await qr.release();
+    } catch (err) {
+      this.logger.error(`rilascio della connessione fallito: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * Un import interrotto (crash, kill) lascia versioni in staging e run
+   * `running`: col lock acquisito nessun altro import e' in corso, quindi si
+   * chiudono come failed e le righe di staging si cancellano.
+   */
+  private async recoverInterrupted(qr: QueryRunner): Promise<void> {
+    await qr.query(
+      `update import_runs set status = 'failed', finished_at = now(), error = 'interrotto'
+        where dataset = $1 and status = 'running'`,
+      [DATASET],
+    );
+    // UPDATE via TypeORM ritorna [righe, conteggio].
+    const [stale] = (await qr.query(
+      `update dataset_versions set status = 'failed', error = 'interrotto', row_count = 0
+        where dataset = $1 and status = 'staging' returning id`,
+      [DATASET],
+    )) as [{ id: string }[], number];
+    if (stale.length > 0) {
+      await qr.query('delete from scuole where version_id = any($1::uuid[])', [stale.map((v) => v.id)]);
     }
   }
 
@@ -121,6 +167,7 @@ export class ScuoleImportService {
     trigger: ImportTrigger,
     fetch: (url: string) => Promise<Buffer>,
   ): Promise<ImportOutcome> {
+    await this.recoverInterrupted(qr);
     const [run] = (await qr.query(
       `insert into import_runs (dataset, trigger, status) values ($1, $2, 'running') returning id`,
       [DATASET, trigger],
@@ -136,35 +183,24 @@ export class ScuoleImportService {
       if (!source.enabled) throw new ImportFailure(undefined, 'sorgente scuole disabilitata');
       validateSourceUrl(source.url, this.opts.internalAllow);
 
+      const rows = parse(await fetch(source.url));
+      if (rows.length === 0) throw new ImportFailure('empty', 'nessuna riga valida nel dataset');
+
+      // La versione nasce solo dopo download e parsing riusciti.
       const [version] = (await qr.query(
         `insert into dataset_versions (dataset, status, source_url) values ($1, 'staging', $2) returning id`,
         [DATASET, source.url],
       )) as [{ id: string }];
       versionId = version.id;
-
-      const rows = parse(await fetch(source.url));
-      if (rows.length === 0) throw new ImportFailure('empty', 'nessuna riga valida nel dataset');
       await this.insertRows(qr, versionId, rows);
 
-      const ratio = Number(source.min_ratio);
-      const active = (await qr.query(
-        `select v.row_count from dataset_active a join dataset_versions v on v.id = a.version_id where a.dataset = $1`,
-        [DATASET],
-      )) as { row_count: number }[];
-      const activeRows = active[0]?.row_count;
-      let status: 'succeeded' | 'pending_confirmation';
-      if (activeRows !== undefined && rows.length < activeRows * ratio) {
-        await this.versions.markPending(DATASET, versionId);
-        status = 'pending_confirmation';
-      } else {
-        await this.versions.activate(DATASET, versionId);
-        status = 'succeeded';
-      }
-      await this.prune();
+      const status = await this.versions.activateOrPend(DATASET, versionId, rows.length, Number(source.min_ratio));
       await qr.query(
         `update import_runs set status = $2, finished_at = now(), rows = $3, version_id = $4 where id = $1`,
         [runId, status, rows.length, versionId],
       );
+      // Dopo l'aggiornamento del run: la pulizia non tocca mai la versione appena creata.
+      await this.prune();
       return { status, runId, versionId, rows: rows.length };
     } catch (err) {
       const failure = classify(err);
@@ -228,11 +264,16 @@ export class ScuoleImportService {
     }
   }
 
+  /** `datasets.keepVersions` come intero >= 2 (attiva + almeno una per il rollback). */
+  private async keepVersions(): Promise<number> {
+    const n = Number(await this.settings.get<unknown>('datasets.keepVersions'));
+    return Number.isFinite(n) ? Math.max(MIN_KEEP_VERSIONS, Math.floor(n)) : SETTING_DEFAULTS['datasets.keepVersions'];
+  }
+
   /** La pulizia non deve far fallire un import gia' attivato. */
   private async prune(): Promise<void> {
     try {
-      const keep = await this.settings.get<number>('datasets.keepVersions');
-      await this.versions.prune(DATASET, keep);
+      await this.versions.prune(DATASET, await this.keepVersions());
     } catch (err) {
       this.logger.warn(`pulizia versioni scuole fallita: ${err instanceof Error ? err.message : String(err)}`);
     }

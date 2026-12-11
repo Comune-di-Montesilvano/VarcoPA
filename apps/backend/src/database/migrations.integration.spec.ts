@@ -90,16 +90,22 @@ describe('InitialSchema', () => {
     ).rejects.toThrow(/check/);
   });
 
+  // Indipendenti dall'ordine: ogni test ripristina (o riparte da) tutte le migrazioni applicate.
   it('il seed della sorgente scuole e\' reversibile', async () => {
+    await ds.runMigrations();
     expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(1);
     await ds.undoLastMigration();
     expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(0);
+    await ds.runMigrations();
+    expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(1);
   });
 
   it('down rimuove le tabelle', async () => {
-    // Dopo il seed (test precedente) l'ultima migrazione e' InitialSchema.
-    await ds.undoLastMigration();
+    await ds.runMigrations();
+    for (let i = 0; i < MIGRATIONS.length; i++) await ds.undoLastMigration();
     const t = await ds.query(`select 1 from information_schema.tables where table_schema='public' and table_name='scuole'`);
     expect(t).toHaveLength(0);
+    // Ripristino per eventuali test successivi.
+    await ds.runMigrations();
   });
 });

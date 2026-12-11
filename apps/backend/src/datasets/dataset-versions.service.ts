@@ -38,9 +38,42 @@ export class DatasetVersionsService {
     return rows[0]?.version_id ?? null;
   }
 
-  /** staging/pending_confirmation/superseded → active; l'attiva precedente diventa superseded. */
+  /** staging o pending_confirmation → active; l'attiva precedente diventa superseded. */
   async activate(dataset: string, versionId: string): Promise<void> {
     await this.inLock(dataset, (m) => this.activateIn(m, dataset, versionId, ['staging', 'pending_confirmation']));
+  }
+
+  /**
+   * Esito di un import: confronto con la soglia e attivazione (o messa in
+   * attesa di conferma) nella stessa transazione serializzata, cosi' la
+   * versione attiva usata come riferimento non puo' cambiare nel frattempo.
+   * La versione deve essere in staging.
+   */
+  async activateOrPend(
+    dataset: string,
+    versionId: string,
+    rows: number,
+    minRatio: number,
+  ): Promise<'succeeded' | 'pending_confirmation'> {
+    return this.inLock(dataset, async (m) => {
+      const active: { row_count: number }[] = await m.query(
+        `select v.row_count from dataset_active a join dataset_versions v on v.id = a.version_id where a.dataset = $1`,
+        [dataset],
+      );
+      const activeRows = active[0]?.row_count;
+      if (activeRows !== undefined && rows < activeRows * minRatio) {
+        // UPDATE via TypeORM ritorna [righe, conteggio].
+        const [, n] = (await m.query(
+          `update dataset_versions set status = 'pending_confirmation' where id = $1 and dataset = $2 and status = 'staging'`,
+          [versionId, dataset],
+        )) as [unknown[], number];
+        if (n !== 1) throw new DatasetVersionError('versione non in staging');
+        await this.failStalePending(m, dataset, versionId);
+        return 'pending_confirmation';
+      }
+      await this.activateIn(m, dataset, versionId, ['staging']);
+      return 'succeeded';
+    });
   }
 
   /** Conferma admin di una versione sotto soglia: pending_confirmation → active. */
@@ -77,7 +110,8 @@ export class DatasetVersionsService {
 
   /**
    * Cancella (righe incluse) le versioni oltre le `keep` piu' recenti, senza
-   * mai toccare l'attiva. Le versioni fallite (gia' senza righe) si contano a
+   * mai toccare l'attiva, le versioni in staging (import in corso) o quelle in
+   * attesa di conferma admin. Le versioni fallite (gia' senza righe) si contano a
    * parte, cosi' una serie di import falliti non elimina le versioni utili al
    * rollback. Ritorna il numero di versioni cancellate.
    */
@@ -90,7 +124,7 @@ export class DatasetVersionsService {
                     partition by (v.status = 'failed') order by v.created_at desc, v.id desc) as rn
              from dataset_versions v
             where v.dataset = $1
-              and v.status <> 'staging'
+              and v.status not in ('staging', 'pending_confirmation')
               and v.id is distinct from (select version_id from dataset_active where dataset = $1)
          ) ranked where rn > case when failed then $3::int else $2::int end`,
         // L'attiva e' esclusa dal ranking: tra le non fallite se ne tengono keep - 1 oltre all'attiva.
@@ -156,17 +190,6 @@ export class DatasetVersionsService {
     if (stale.length > 0) {
       await m.query(`delete from ${rowTable(dataset)} where version_id = any($1::uuid[])`, [stale.map((s) => s.id)]);
     }
-  }
-
-  /** Stessa transazione + stesso lock: usata dall'import per registrare una nuova pending. */
-  async markPending(dataset: string, versionId: string): Promise<void> {
-    await this.inLock(dataset, async (m) => {
-      await m.query(
-        `update dataset_versions set status = 'pending_confirmation' where id = $1 and dataset = $2 and status = 'staging'`,
-        [versionId, dataset],
-      );
-      await this.failStalePending(m, dataset, versionId);
-    });
   }
 
   private async audit(
