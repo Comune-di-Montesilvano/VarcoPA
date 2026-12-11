@@ -1,0 +1,46 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { App } from './App';
+import { dash } from './test/fixtures';
+import { mockApi, resetApi, sentBody } from './test/helpers';
+import { setSession } from './session';
+
+describe('App', () => {
+  beforeEach(() => {
+    resetApi();
+    setSession(null);
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('senza sessione mostra il login; dopo il login la dashboard', async () => {
+    const user = userEvent.setup();
+    mockApi('/api/admin/auth/me', { errore: 'non autenticato' }, { status: 401 });
+    mockApi('/api/admin/auth/login', { username: 'admin', role: 'admin' });
+    mockApi('/api/admin/dashboard', dash());
+    render(<App />);
+    await user.type(await screen.findByLabelText(/utente/i), 'admin');
+    await user.type(screen.getByLabelText(/password/i), 'admin');
+    await user.click(screen.getByRole('button', { name: /accedi/i }));
+    expect(await screen.findByRole('heading', { name: /cruscotto/i })).toBeInTheDocument();
+    expect(sentBody('/api/admin/auth/login', 'POST')).toEqual({ username: 'admin', password: 'admin' });
+  });
+
+  it('credenziali errate mostrano l\'errore del server', async () => {
+    const user = userEvent.setup();
+    mockApi('/api/admin/auth/me', {}, { status: 401 });
+    mockApi('/api/admin/auth/login', { errore: 'credenziali non valide' }, { status: 401 });
+    render(<App />);
+    await user.type(await screen.findByLabelText(/utente/i), 'admin');
+    await user.type(screen.getByLabelText(/password/i), 'x');
+    await user.click(screen.getByRole('button', { name: /accedi/i }));
+    expect(await screen.findByText('credenziali non valide')).toBeInTheDocument();
+  });
+
+  it('un 401 durante la sessione riporta al login', async () => {
+    mockApi('/api/admin/auth/me', { username: 'mario', role: 'admin' });
+    mockApi('/api/admin/dashboard', { errore: 'sessione scaduta' }, { status: 401 });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: /accedi/i })).toBeInTheDocument();
+  });
+});
