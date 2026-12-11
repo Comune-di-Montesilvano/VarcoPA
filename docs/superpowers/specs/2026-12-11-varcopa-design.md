@@ -1,257 +1,396 @@
 # VarcoPA — Design
 
-Stato: **bozza da approvare** · Data: 2026-12-11
+Stato: **bozza rev. 2 (post-revisione), da approvare** · Data: 2026-12-11
+Repo: https://github.com/Comune-di-Montesilvano/VarcoPA
 
 ## 1. Intento
 
-VarcoPA è il gateway API unico del Comune di Montesilvano. Sostituisce il
-container `comune-api-proxy` (oggi solo un nginx che inoltra verso
+VarcoPA è il gateway API e hub dati unico del Comune di Montesilvano.
+Sostituisce il container `comune-api-proxy` (oggi un nginx che inoltra verso
 `servizi.comune.montesilvano.pe.it/api/`) e ne eredita il CNAME
 `api.comune.montesilvano.pe.it`.
 
-Due facce:
+Modello: **VarcoPA raccoglie i dati e li distribuisce**. Una sola
+configurazione, un solo punto di verità: invece di far scaricare a ogni
+applicativo gli stessi dati (es. ProntoPA scarica già per conto suo
+l'anagrafe scuole MIUR) o di dare a ogni applicativo un proprio accesso a
+sistemi pesanti (TINN, PDND), lo fa VarcoPA una volta per tutti.
+
+Tre superfici:
 
 - **Pubblica** (`/public`): dati non personali per il sito web e i moduli
   form.io (principio *once only*: l'utente sceglie la scuola da un elenco
   invece di digitare il codice meccanografico).
-- **Privata** (`/private`): API autenticate verso gli applicativi interni
-  (contabilità TINN e successivi) per distribuire dati comuni; in futuro proxy
-  unico verso PDND al posto di un client PDND per applicativo.
+- **Privata** (`/private`): API autenticate per gli applicativi interni
+  (ProntoPA, contabilità e altri su TINN, …); in futuro proxy unico verso
+  PDND e TINN.
+- **Admin**: interfaccia di gestione, mai esposta su Internet.
 
 È il container "jolly": deve accogliere nel tempo nuovi dataset e nuovi
 moduli senza riscritture. **Safety first** è il vincolo che guida ogni scelta.
 
 ## 2. Obiettivi, non-obiettivi, anti-obiettivi
 
-**Obiettivi (v1)**
-- Migrare `scuole.php` con contratto di risposta compatibile per form.io.
-- Interfaccia admin per gestire fonti dati (es. URL JSON MIUR, che cambia
-  ogni anno scolastico), pianificazione aggiornamenti, stato ultimo import.
-- Gestione client privati: API key con scope per modulo, revoca, audit.
-- Architettura a moduli: aggiungere un dataset = aggiungere un modulo.
+**Obiettivo v1 (unico)**: far funzionare `scuole` end-to-end per spegnere il
+vecchio container. Tutto il resto viene dopo (vedi §9 Roadmap).
 
-**Non-obiettivi (v1)**
-- Proxy PDND (previsto nel modello, non implementato).
-- Dati personali dei cittadini (assenti in v1).
-- Migrazione di `__peep.php` / `webhhook_peep.php` (dismessi).
+v1 comprende:
+- `GET /public/scuole` compatibile con `scuole.php` (§5.3).
+- Import MIUR robusto: fonte (URL che cambia ogni anno scolastico),
+  pianificazione, stato e storico import gestiti da admin UI.
+- Allowlist origini gestita da admin UI, con modalità osservazione → blocco.
+- Admin con login LDAP, audit delle azioni admin.
+- Fondamenta che le fasi successive non devono riscrivere: modello a moduli,
+  crittografia (§5.4.1), regole di routing e path (§5.1), listener separati.
+
+**Non-obiettivi v1**: client privati e API key, contatori/alert/blocklist in
+dashboard, TINN, PDND, dati personali dei cittadini, migrazione di
+`__peep.php` / `webhhook_peep.php` (dismessi).
 
 **Anti-obiettivi** (fallimento anche se "funziona")
-- Una route privata raggiungibile da `/public`, per qualsiasi errore di proxy.
-- Segreti (API key, chiave PDND) leggibili in chiaro da DB, log o admin.
-- Il sito web che smette di funzionare quando la fonte MIUR è irraggiungibile.
-- Una richiesta privata di cui non si sa quale client l'ha fatta.
+1. Una route privata o admin raggiungibile da Internet, per qualsiasi errore
+   di configurazione del proxy. Verifica: test che chiamano il listener
+   pubblico con varianti di path (maiuscole, codifiche, `//`, `..`) e
+   ricevono solo 400/404.
+2. Segreti (API key, chiave PDND, credenziali fonti) leggibili in chiaro da
+   DB, log, backup o admin.
+3. Il sito che smette di funzionare quando MIUR è irraggiungibile o un import
+   è difettoso.
+4. Una richiesta privata servita senza che resti traccia di quale client
+   l'ha fatta.
 
 ## 3. Vincoli
 
-- Repo pubblico GitHub `Comune-di-Montesilvano/VarcoPA`, licenza come
-  ComunicaPA; `publiccode.yml` per il catalogo del riuso.
-- Deploy come ComunicaPA: stack Portainer da git (`main`), podman rootless,
-  immagini GHCR, `docker-compose.yml` prod + `docker-compose.override.yml` dev.
-- Nessun tool installato sull'host: tutto gira in Docker.
-- Reverse proxy esterno instrada `api.comune.montesilvano.pe.it/public` e
-  `/private`.
+- Repo pubblico, licenza EUPL-1.2 come ComunicaPA; `publiccode.yml`.
+- Deploy come ComunicaPA: stack Portainer da git (`main`), **podman
+  rootless**, immagini GHCR, `docker-compose.yml` prod +
+  `docker-compose.override.yml` dev. Niente tool sull'host.
+- **Reverse proxy esterno**: nginx datato, in aggiornamento, **non gestito da
+  noi**, lo stesso di ComunicaPA. Limiti noti
+  (`ComunicaPA/docs/claude/http-proxy-perf.md`):
+  - sostituisce il body delle risposte non-2xx con una pagina HTML;
+  - limita i body a ~1 MB;
+  - comportamento su `X-Forwarded-For`, normalizzazione URI, cache e TLS
+    post-quantum non verificabile da noi.
+  Conseguenza: VarcoPA **non deve affidare la propria sicurezza al proxy**;
+  ogni garanzia vale anche se il proxy è configurato male.
+- Instradamento previsto: `api.comune.montesilvano.pe.it/public` e
+  `/private` verso VarcoPA.
 
 ## 4. Approcci considerati
 
 | | Stack | Esito |
 |---|---|---|
-| **A** | NestJS + TypeScript, Postgres, Redis/BullMQ, React admin, monorepo pnpm (come ComunicaPA) | **Scelto**: riuso pipeline CI/CD, auth LDAP, settings cifrati, modulo `pdnd` già esistente in ComunicaPA come riferimento; i moduli Nest mappano i moduli VarcoPA |
-| B | PHP (Slim/Laravel), come GIL | Scartato: continuità solo con `scuole.php`, pipeline da riscrivere, secondo modello auth/settings |
-| C | Python FastAPI | Scartato: terzo stack da mantenere senza riuso |
+| **A** | NestJS + TypeScript, Postgres, Redis/BullMQ, React admin, monorepo pnpm (come ComunicaPA) | **Scelto**: stesso stack, stesse pipeline, stesso modello di deploy; modulo `pdnd` di ComunicaPA come riferimento |
+| B | PHP (Slim/Laravel), come GIL | Scartato: pipeline da riscrivere, secondo modello auth/settings |
+| C | Python FastAPI | Scartato: terzo stack senza riuso |
 
-Nome: **VarcoPA** (scelto dall'utente). Per il catalogo:
-`localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente` e keywords
+Nome: **VarcoPA**. Per il catalogo del riuso:
+`localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente`, keywords
 `api gateway, pdnd, interoperabilità, open data, once only, form.io`.
+
+**Cosa si riusa davvero da ComunicaPA** (verificato in revisione):
+- *Si riusa*: versioni toolchain, EUPL-1.2, hardening del compose, pattern
+  `system.authRealSeen`, struttura del modulo `pdnd` (RS256), struttura dei
+  workflow CI.
+- *Si riscrive* (in ComunicaPA non rispetta questo design):
+  - cifratura settings (`settings-crypto.ts`: HKDF da `JWT_SECRET`, niente
+    kid/AAD, fallback silenzioso su decifratura fallita);
+  - default deny delle route (in ComunicaPA è `@Public()` + guard per
+    controller, fail-open; il controllo è uno spec, non un check di startup);
+  - client API (SHA-256 senza pepper, senza prefisso/scope/scadenza);
+  - `trust proxy`, helmet, throttler, CORS (assenti o cablati);
+  - LDAP (`LDAP_STARTTLS` non usato, `LDAP_TLS_SKIP_VERIFY=true` in prod).
 
 ## 5. Architettura
 
 ```
-apps/backend/          NestJS (ESM) — API public/private, worker import, admin API
-apps/frontend-admin/   React + Vite — gestione fonti, moduli, client, audit
+apps/backend/          NestJS (ESM) — listener public/private/admin
+apps/worker/           stesso codice, entrypoint worker: import e job pianificati
+apps/frontend-admin/   React + Vite — gestione fonti, import, allowlist, audit
 packages/shared-types/ tipi condivisi
 ```
 
-Servizi compose: `backend`, `frontend-admin`, `postgres`, `redis`.
-Versioni allineate a ComunicaPA (Node 22+, NestJS 12, React 19, Vite 8,
-Postgres 18, Redis 8, immagini pinnate per digest).
+Servizi compose: `backend`, `worker`, `frontend-admin`, `postgres`, `redis`.
+Il worker è un servizio separato: un import pesante non rallenta le risposte
+pubbliche. Runtime **Node 26** (`node:26-alpine`, OpenSSL ≥ 3.5, richiesto da
+§5.4.1), NestJS 12, React 19, Vite 8, Postgres 18, Redis 8, immagini pinnate
+per digest.
 
-### 5.1 Listener: porta unica o separata (configurabile)
+### 5.1 Listener e routing
 
-```
-PUBLIC_PORT=8080          # sempre attivo
-PRIVATE_PORT=             # vuoto = porta unica (default v1)
-                          # valorizzato e diverso = listener privato separato
-```
+Tre ruoli, mappati su porte configurabili da `.env`:
 
-- **Porta unica (default)**: un listener; prefissi `/public/*` e `/private/*`.
-- **Porta separata**: due istanze HTTP nello stesso processo; sul listener
-  pubblico i moduli privati **non sono montati** (404, non 401). Il reverse
-  proxy manda `/private` alla porta privata.
+| Ruolo | Variabile | Pubblicata verso il proxy? |
+|---|---|---|
+| public | `PUBLIC_PORT` (8080) | sì |
+| private | `PRIVATE_PORT` (vuoto = stessa porta di public) | sì, se separata |
+| admin | `ADMIN_PORT` (8081) | **mai**: raggiunta solo dal container `frontend-admin` sulla rete interna compose |
 
-Garanzie valide in **entrambe** le modalità:
-- Default deny: ogni route sotto `/private` passa da guard di autenticazione
-  globale; una route senza decorator di scope esplicito non si avvia (check
-  allo startup → exit 1).
-- Le route pubbliche sono solo `GET`/`OPTIONS`, dichiarate esplicitamente.
-- Opzionale `PRIVATE_ALLOWED_CIDRS` controllato dall'app, oltre all'allowlist
-  del proxy; `TRUSTED_PROXY_CIDRS` definisce da chi accettare `X-Forwarded-For`.
-- Path normalizzati e rifiuto di path ambigui (`..`, `%2f` codificati) prima
-  del routing.
-
-Passare da porta unica a separata = cambiare `.env` + regola proxy, nessun
-cambio di codice.
+- **Admin sempre separato**, anche in v1. Il nginx di `frontend-admin`
+  inoltra solo `/api/admin/*` al listener admin (non tutto `/api/`, come fa
+  ComunicaPA). L'admin è raggiungibile solo da LAN/VPN tramite la porta del
+  frontend admin; hostname interno da definire al deploy.
+- **v1: public e private sulla stessa porta** per la messa in esercizio
+  veloce. In v1 non esistono route private, quindi la porta unica non espone
+  nulla. Prima di attivare la prima route privata (fase 3): o si separa
+  `PRIVATE_PORT`, o l'app rifiuta di avviarsi in porta unica con
+  `PRIVATE_ALLOWED_CIDRS` vuoto (exit 1). Obiettivo a regime: porte separate
+  in produzione.
+- **Separazione strutturale**: ogni listener è un'applicazione Nest distinta
+  (`NestFactory.create` per ruolo) che monta solo i moduli del suo ruolo;
+  servizi condivisi (pool DB, client Redis) in un modulo comune, istanziato una
+  volta. Una route di un ruolo non esiste sugli altri listener (404).
+- **Default deny verificato allo startup**: ogni controller dichiara il ruolo
+  (`@Surface('public'|'private'|'admin')`) e, se privato/admin, lo scope;
+  controller senza dichiarazione → exit 1. La classe di sicurezza viene dai
+  metadata, mai da confronti sul path.
+- **Path: rifiuto, non normalizzazione.** Il proxy ha già instradato secondo la
+  sua interpretazione; normalizzare dopo crea il bypass. Sulla stringa grezza
+  della request-target → `400` per: `%2e`, `%2f`, `%5c`, `\`, `//`, `;`,
+  `%00`, doppia codifica, absolute-form, segmenti `.`/`..`. Routing
+  **case-sensitive e strict** (`/PRIVATE/x` → 404).
+- Metodi: public solo `GET`/`HEAD`/`OPTIONS`.
 
 ### 5.2 Modello a moduli
 
-Ogni modulo dati (es. `scuole`) dichiara:
+Tre tipi di modulo, stessa struttura (dichiarazione + configurazione da UI):
 
-| Campo | Esempio `scuole` |
-|---|---|
-| fonte/i | URL JSON MIUR (configurabile da admin, non nel codice) |
-| connettore | HTTP JSON-LD (`@graph`) |
-| normalizzatore | mapping campi `miur:*` → schema interno |
-| tabella | `scuole` in Postgres (dati persistiti, non cache file) |
-| pianificazione | cron configurabile (default giornaliero) |
-| esposizione | pubblica (sì), privata (sì, scope `scuole:read`) |
+- **Dataset** (v1: `scuole`): VarcoPA importa da una fonte esterna, salva,
+  espone. Dichiara fonte, connettore, normalizzatore, tabelle, pianificazione,
+  esposizione (pubblica/privata + scope).
+- **Upstream proxy** (futuro: PDND, TINN): VarcoPA è l'unico client di un
+  sistema esterno e lo rende disponibile a più applicativi interni con
+  autorizzazione per scope/finalità e audit.
+- **Distribuzione in uscita** (futuro, eventuale): VarcoPA spinge dati verso
+  un sistema (es. inoltro verso ComunicaPA come hub di comunicazione). Previsto
+  nel modello, nessun impegno.
 
-Import come job BullMQ:
-1. scarica in area di staging con limite dimensione e timeout;
-2. valida schema e soglia minima di righe (es. non sotto il 90% del dataset
-   precedente senza conferma admin);
-3. swap atomico in transazione; il dataset precedente resta servito se
-   l'import fallisce.
-4. registra esito (righe, durata, errore) visibile in admin.
+**Import dei dataset** (job BullMQ nel worker):
+1. Download con timeout, limite dimensione, solo https (vedi §5.4.4).
+2. Parsing e validazione schema su **staging in Postgres** (sopravvive ai
+   riavvii).
+3. Controllo soglia: meno del 90% delle righe della versione attiva → il
+   candidato resta in attesa di conferma admin, non viene attivato.
+4. Attivazione: righe **versionate** (`dataset_version_id`) + puntatore alla
+   versione attiva aggiornato in transazione. Nessun `TRUNCATE`: le letture
+   pubbliche non si fermano. La versione precedente resta per rollback da UI;
+   pulizia delle versioni oltre le ultime N.
+5. Esito (righe, durata, errore) e storico in admin.
+- **Lock** per dataset: cron, import manuale e job riconsegnati da BullMQ non
+  si sovrappongono.
+- **Bootstrap**: primo import riuscito = condizione di go-live. Senza versione
+  attiva l'endpoint risponde `503` con `Cache-Control: no-store`, mai `[]`.
+- **Allarme** in dashboard admin su import fallito o dataset più vecchio di
+  una soglia configurabile.
 
-Il sito non dipende mai dalla raggiungibilità del MIUR in tempo reale.
+### 5.3 Endpoint `scuole`
 
-### 5.3 Endpoint `scuole` (compatibilità)
+`GET /public/scuole`. Consumatori: oggi solo il sito pubblico (form.io); in
+fase 3 anche ProntoPA via `/private`, al posto del suo download autonomo.
 
-`GET /public/scuole` con gli stessi parametri di `scuole.php`
-(`q`, `provincia`, `regione`, `citta`, `direttivo`, `istituto`,
-`grado` multiplo separato da virgola, `limit` max 1000 default 200) e stessa
-forma della risposta (array di `{label, value, codice_scuola, nome_scuola,
-codice_istituto_riferimento, denominazione_istituto, grado_istruzione, comune,
-provincia, indirizzo, email, sede_direttivo}`), ordinato per nome.
-
-Differenze volute: filtri eseguiti in SQL; `Cache-Control` mantenuto;
-CORS non più `*` ma allowlist di origini gestita da admin UI (vedi 5.4.2).
-Nessun alias `/scuole.php`: i form del sito vengono aggiornati al nuovo URL
-contestualmente al cutover.
+**Contratto**, documentato con test di compatibilità contro `scuole.php`:
+- Parametri: `q` (sottostringa case-insensitive su nome o codice),
+  `provincia`, `regione`, `citta` (sottostringa su valore maiuscolo),
+  `direttivo` (`SI` = solo sedi direttivo), `istituto` (uguaglianza su codice
+  istituto di riferimento), `grado` (lista separata da virgola, OR di
+  sottostringhe), `limit` (default 200, max 1000).
+- Parametri sconosciuti (form.io invia `skip`, `sort`, `select`, …):
+  **ignorati**, mai 400.
+- Risposta: array di `{label, value, codice_scuola, nome_scuola,
+  codice_istituto_riferimento, denominazione_istituto, grado_istruzione,
+  comune, provincia, indirizzo, email, sede_direttivo}`.
+- **Differenza voluta**: il legacy tronca a `limit` *prima* di ordinare
+  (sottoinsieme dipendente dall'ordine del file MIUR); VarcoPA ordina per nome
+  e poi applica `limit`. Più corretto, risultati diversi quando i risultati
+  superano il limite.
+- Dimensione: 1000 record ≈ 400 KB, sotto il limite ~1 MB del proxy.
+- Cache: risposte 200 `Cache-Control: public, max-age=3600` + `Vary: Origin`;
+  errori sempre `no-store`.
+- **Cutover**: nessun alias `/scuole.php`. Il vecchio container resta acceso
+  finché il sito non è passato al nuovo URL e il traffico verso il vecchio è a
+  zero; poi si spegne.
 
 ### 5.4 Sicurezza
 
-- **Client privati**: API key generate dal sistema, mostrate una sola volta,
-  salvate come hash; prefisso identificativo in chiaro per il lookup. Scope per
-  modulo (`scuole:read`, `tinn:...`); scadenza opzionale; revoca immediata.
-- **Admin**: LDAP/AD come ComunicaPA, con mock solo in dev e lock anti-mock
-  dopo il primo avvio reale (stesso pattern `system.authRealSeen`).
-- **Segreti in DB**: mai restituiti in chiaro dall'admin API. Vedi 5.4.1.
-
 #### 5.4.1 Crittografia post-quantum
 
-Requisito: tutta la crittografia scelta da VarcoPA deve resistere ad
-attaccanti quantistici (CNSA 2.0 / NIST PQC come riferimento).
+Ambito: **riservatezza** (protezione da *harvest now, decrypt later*).
+Riferimento: NIST FIPS 203 (ML-KEM) e FIPS 204 (ML-DSA), scambio chiavi ibrido
+come da prassi TLS attuale. Non CNSA 2.0 (richiederebbe ML-KEM-1024/ML-DSA-87).
 
-| Uso | Primitiva | Nota PQ |
-|---|---|---|
-| Cifratura segreti a riposo | AES-256-GCM, chiave derivata con HKDF-SHA-384 da `APP_ENCRYPTION_KEY` (256 bit) | Simmetrica a 256 bit: Grover la riduce a ~128 bit effettivi, resta sicura |
-| Hash API key | HMAC-SHA-384 con pepper da env | Le key hanno ≥256 bit di entropia: non serve un KDF lento |
-| Token di sessione admin / firme interne | HMAC-SHA-384, o ML-DSA-65 se serve firma asimmetrica | Niente RSA/ECDSA per firme proprie |
-| Scambio chiavi TLS (pubblico) | Ibrido `X25519MLKEM768` sul reverse proxy | Protegge da *harvest now, decrypt later* |
-| TLS in uscita (MIUR, PDND, connettori) | Ibrido ML-KEM preferito, fallback classico se il server remoto non lo supporta | Dipende dal server remoto |
-| TLS interno app ↔ Postgres/Redis | Rete interna compose; se cifrata, ibrido ML-KEM | |
+| Uso | Scelta |
+|---|---|
+| Segreti a riposo | AES-256-GCM; chiave per scopo derivata con HKDF-SHA-384; **AAD** = versione + kid + tabella + id record + campo (un ciphertext non è spostabile su un'altra riga) |
+| Chiavi master | **keyring** in env: `APP_ENCRYPTION_KEYS=kid1:<256 bit>,kid2:…` + `APP_ENCRYPTION_ACTIVE_KID`; re-cifratura batch da comando |
+| Formato valore cifrato | `v1:<kid>:<nonce>:<ciphertext+tag>`; decifratura fallita = **errore**, mai fallback su env/default |
+| Hash API key (fase 3) | HMAC-SHA-384 con pepper **versionato** (`API_KEY_PEPPERS=p1:…`), versione salvata con l'hash |
+| Sessione admin | token HMAC-SHA-384 con chiave ≥ 384 bit (RFC 7518 §3.2), cookie `HttpOnly; Secure; SameSite=Strict`, revocabile lato server, scadenza breve |
+| TLS in uscita (MIUR, PDND, TINN) | runtime con OpenSSL ≥ 3.5: offre `X25519MLKEM768` accanto ai gruppi classici, sceglie il server. **Nessun fallback applicativo** a "solo classico" (downgrade inducibile). Prova contro ogni fonte; eventuale deroga esplicita per fonte, registrata |
+| LDAP admin | solo `ldaps://` con CA verificata in produzione; altrimenti exit 1 |
+| Proxy → VarcoPA | hop interno in HTTP oggi; TLS ibrido dipende dall'aggiornamento del proxy (non nostro). Fino ad allora: porte pubblicate solo verso l'indirizzo del proxy |
+| TLS verso Internet | gestito dal proxy esterno: `X25519MLKEM768` da richiedere a chi lo gestisce nell'aggiornamento in corso |
 
-- **Crypto-agility**: ogni valore cifrato porta un header versionato
-  (`v1:aes256gcm:hkdf-sha384:<kid>:...`) per ruotare chiavi e algoritmi senza
-  migrazioni distruttive; comando di re-cifratura batch.
-- **Vincolo esterno**: PDND impone RS256 per la `client_assertion`. Non è PQ e
-  non dipende da noi; quella chiave resta isolata e cifrata come sopra.
-- Il supporto ML-KEM/ML-DSA dipende dalla versione di OpenSSL nel runtime Node
-  e nel reverse proxy: da verificare e pinnare in fase di piano.
+**Eccezioni dichiarate** (non PQ, fuori dal nostro controllo o solo
+autenticazione): certificati TLS pubblici, `client_assertion` RS256 imposta da
+PDND, firme cosign delle immagini, AD. La chiave PDND resta cifrata come sopra.
 
-#### 5.4.2 Origini, allowlist, alert e blocklist (lato pubblico)
+#### 5.4.2 Origini e allowlist (v1)
 
-- **Allowlist origini** gestita da admin UI (es. sito del Comune, host form.io).
-  Richiesta con header `Origin` presente e non in allowlist → `403` lato
-  server (non solo rifiuto CORS del browser) e conteggiata.
-- **Richieste senza `Origin`** (script, server-to-server): ammesse sul
-  pubblico, soggette a rate limit per IP, conteggiate per IP.
-- **Contatori**: per origine sconosciuta e per IP (`Origin`, `Referer`, IP
-  reale da `X-Forwarded-For` solo se il peer è in `TRUSTED_PROXY_CIDRS`,
-  user-agent troncato), con primo/ultimo visto e totale. Aggregati per finestra
-  temporale, non log per singola richiesta; retention configurabile.
-- **Alert in dashboard**: badge e lista "fonti non autorizzate" con
-  contatore; soglia configurabile per evidenziare picchi; stato
-  nuovo/visto/ignorato.
-- **Azioni da dashboard** su ogni voce: aggiungi ad allowlist, aggiungi a
-  blocklist, ignora.
-- **Blocklist** gestita da UI: per origine e per IP/CIDR, con motivo,
-  autore, scadenza opzionale. Bloccati → `403` prima di qualsiasi
-  elaborazione, conteggio mantenuto.
-- Nota: `Origin`/`Referer` sono falsificabili da client non browser; la
-  blocklist per origine ferma i siti terzi, quella per IP ferma gli script.
-- Modifiche ad allowlist/blocklist applicate senza riavvio (cache in Redis
-  invalidata) e registrate nell'audit admin.
+- Allowlist origini gestita da admin UI; seed: dominio del sito del Comune.
+- **Modalità osservazione** (default al go-live, almeno una settimana): le
+  richieste da origini non in allowlist sono servite ma registrate; poi
+  passaggio a **blocco** da UI.
+- In blocco: `Origin` presente e non ammesso → `403` con header CORS
+  (altrimenti il browser mostra solo un errore opaco) e `no-store`.
+  `Origin: null` trattato come non ammesso.
+- Richieste senza `Origin` (script, server): ammesse sul pubblico, soggette a
+  rate limit per IP.
+- **Fail-open controllato**: se Redis non risponde, allowlist e rate limit
+  usano l'ultima copia in memoria del processo; il pubblico continua a
+  rispondere.
 
-#### 5.4.3 Principio di configurazione
+#### 5.4.3 Contatori, alert, blocklist (fase 2)
 
-Tutto ciò che è operativo si gestisce da admin UI (fonti, cron, moduli,
-client, scope, finalità, allowlist, blocklist, soglie, retention). In `.env`
-resta solo il bootstrap: segreti (`APP_ENCRYPTION_KEY`, pepper, credenziali
-DB/Redis), porte (`PUBLIC_PORT`, `PRIVATE_PORT`), `TRUSTED_PROXY_CIDRS`,
-connessione LDAP.
-- **Audit**: ogni richiesta privata registra client, scope, route, esito,
-  timestamp, IP; mai il payload. Ogni azione admin registrata. Retention
-  configurabile.
-- **Rate limit** distinto per pubblico (per IP) e privato (per client).
-- **Header di sicurezza**, body size limit, timeout in uscita sui connettori,
-  egress solo verso host delle fonti configurate (allowlist).
-- Container non-root, filesystem read-only dove possibile, `no-new-privileges`.
+- Contatori per origine non ammessa e per IP, aggregati per finestra
+  temporale. **Cardinalità limitata** (tetto di voci, valori troncati e
+  validati, mai resi come link).
+- **IP troncati** (IPv4 /24, IPv6 /48); **retention 90 giorni** per contatori
+  e audit. Nessuna valutazione DPO richiesta (decisione dell'ente).
+- Alert in dashboard con soglia configurabile; azioni: aggiungi ad
+  allowlist, blocca, ignora.
+- **Blocklist per IP/CIDR** con motivo, autore, scadenza. Nessuna blocklist
+  per origine: ciò che non è in allowlist è già bloccato.
+- Modifiche applicate senza riavvio e registrate nell'audit admin.
 
-### 5.5 Predisposizione PDND (non in v1)
+#### 5.4.4 Chiamate in uscita dei connettori
 
-Il modello dati prevede già:
-- **Finalità**: entità `purpose` (con `purposeId` PDND) associabile ai client;
-  un client può chiamare un e-service PDND solo con le finalità a lui
-  assegnate.
-- **Chiave client PDND** dell'ente come segreto cifrato, mai esportabile.
-- Audit che lega richiesta interna → client → finalità → chiamata PDND
-  (PDND vede l'ente, solo VarcoPA sa quale applicativo).
-- Quando arriveranno dati personali (es. ANPR): nessuna cache dei payload,
-  log senza dati, retention definita prima dell'attivazione.
+L'URL delle fonti lo scrive l'admin da UI: un'allowlist "degli host
+configurati" non protegge da una sessione admin compromessa. Quindi:
+- solo `https`;
+- DNS risolto e fissato prima della connessione; rifiutati loopback, range
+  privati, link-local, metadata cloud;
+- redirect disattivati (o ciascuno rivalidato con le stesse regole);
+- destinazioni interne (es. TINN in LAN) ammesse solo se elencate nel
+  bootstrap `.env` (`EGRESS_INTERNAL_ALLOW`);
+- errori mostrati in admin senza il body della risposta remota.
 
-Riferimenti: `ComunicaPA/apps/backend/src/pdnd`, `ComunicaPA/tinn/pdnd`.
+#### 5.4.5 IP del client
+
+- `TRUSTED_PROXY_CIDRS` in `.env`. Se il peer TCP è fidato, l'IP client è il
+  **primo indirizzo non fidato leggendo `X-Forwarded-For` da destra**;
+  altrimenti XFF è ignorato.
+- Porte del compose pubblicate solo sull'indirizzo/rete del proxy (o
+  firewall host).
+- **Da verificare sull'host reale**: con podman rootless l'IP sorgente può
+  essere riscritto; se il peer è uguale per tutti, rate limit e blocklist per
+  IP sono inaffidabili e vanno dichiarati tali.
+- In v1 l'IP serve solo a rate limit e statistiche, mai ad autorizzare. In
+  fase 3 `PRIVATE_ALLOWED_CIDRS` diventa controllo d'accesso solo dopo questa
+  verifica.
+
+#### 5.4.6 Admin
+
+- Login LDAP/AD (`ldaps://`), gruppi AD → ruoli (`admin`, `viewer`); mappatura
+  in `.env` bootstrap.
+- Mock LDAP solo in dev: rifiutato con `NODE_ENV=production`, oltre al lock
+  `system.authRealSeen`.
+- Rate limit sui tentativi di login.
+- Audit di ogni azione admin (chi, cosa, quando, valore prima/dopo senza
+  segreti).
+
+#### 5.4.7 Audit delle richieste private (fase 3)
+
+- Scrittura nel percorso della richiesta: se l'audit fallisce la richiesta
+  fallisce (`503`). Mai richieste servite senza traccia.
+- Registrati anche i tentativi falliti (key ignota/revocata/scaduta) con il
+  prefisso della key.
+- Mai il payload.
+
+#### 5.4.8 Contratto d'errore
+
+Il proxy sostituisce i body non-2xx con HTML: il client riceve lo status ma
+non il JSON. Quindi gli errori pubblici si basano sullo **status code**; il
+body JSON è informativo. Per le API private (fase 3) valutare il pattern di
+ComunicaPA `external/v2` (sempre 200 con esito nel body) se il proxy non viene
+aggiornato.
+
+#### 5.4.9 Configurazione
+
+Tutto l'operativo da admin UI (fonti, cron, moduli, allowlist, soglie,
+client, scope, finalità, blocklist). In `.env` solo bootstrap: keyring e
+pepper, credenziali DB/Redis, `PUBLIC_PORT`/`PRIVATE_PORT`/`ADMIN_PORT`,
+`TRUSTED_PROXY_CIDRS`, `PRIVATE_ALLOWED_CIDRS`, `EGRESS_INTERNAL_ALLOW`,
+LDAP e mappatura gruppi.
+
+Hardening container: utente non-root, filesystem read-only dove possibile,
+`no-new-privileges`, tmpfs con `mode=` (podman).
+
+### 5.5 Predisposizione PDND e TINN (fase 4+)
+
+- Modulo upstream proxy (§5.2): VarcoPA unico client PDND/TINN dell'ente,
+  condiviso da più applicativi.
+- **Finalità**: entità `purpose` (`purposeId` PDND, ambiente
+  collaudo/produzione) assegnata ai client; un client usa solo le sue.
+- Chiave client PDND cifrata (§5.4.1), mai esportabile.
+- Audit che lega applicativo → finalità → chiamata PDND, e identità
+  dell'utente finale dove il pattern la richiede (AUDIT_REST_02, vedi
+  `signAgidJwt` in ComunicaPA `pdnd-auth.service.ts`).
+- Con dati personali (es. ANPR): nessuna cache dei payload, log senza dati,
+  retention definita prima dell'attivazione.
 
 ### 5.6 CI/CD
 
-Copia da ComunicaPA e adattamento: `tests.yml`, `release.yml` (GHCR, tag
-`vX.Y.Z`, rebuild `latest`), `security.yml`, `scorecard.yml`,
-`publiccode-validate.yml`, `ghcr-cleanup.yml`, `dependabot-automerge.yml`,
-`trivy-version-check.yml`, `toolchain-version-check.yml`. Branch protection su
-`main` con check richiesto, merge via PR.
+Base: workflow di ComunicaPA `main`, adattati:
+- `tests.yml` in ComunicaPA gira solo su `merge_group`: in VarcoPA va eseguito
+  anche su `pull_request` finché non c'è una merge queue (altrimenti il check
+  richiesto non gira mai).
+- Copiati e adattati: `release.yml`, `security.yml`, `security-alerts.yml`,
+  `security-autofix.yml`, `scorecard.yml`, `publiccode-validate.yml`,
+  `ghcr-cleanup.yml`, `dependabot-automerge.yml`, `trivy-version-check.yml`,
+  `toolchain-version-check.yml`, più gli `scripts/` che usano.
+- Prerequisiti org: GitHub App del bot installata sul repo,
+  `BOT_CLIENT_ID`/`BOT_PRIVATE_KEY` (anche come secret Dependabot), action
+  consentite. Branch protection su `main` con check richiesto, merge via PR.
 
 ## 6. Decisioni dell'utente
 
-- Stack A, nome VarcoPA.
+- Stack A, nome VarcoPA, repo pubblico.
 - `/public` e `/private` sullo stesso host, instradati dal reverse proxy.
-- Porta unica per ora, split configurabile da `.env`.
+- Porta unica public/private in v1 per la messa in esercizio veloce; porte
+  separate come obiettivo. Admin su listener separato mai esposto.
 - Riuso del CNAME `api.comune.montesilvano.pe.it`.
-- v1 senza dati personali; PDND proxy come evoluzione futura.
+- Modello hub: VarcoPA raccoglie e distribuisce; TINN centralizzato in
+  VarcoPA perché lo useranno più applicativi; distribuzione in uscita
+  possibile in futuro.
 - Nessun alias `/scuole.php`.
-- Crittografia post-quantum (5.4.1).
-- CORS ad allowlist gestita da UI; alert in dashboard per fonti non
-  autorizzate con contatore; blocklist (5.4.2).
-- Tutta la configurazione operativa da UI (5.4.3).
-- Repo pubblico: https://github.com/Comune-di-Montesilvano/VarcoPA
+- Crittografia post-quantum (§5.4.1).
+- Allowlist origini da UI; alert, contatori e blocklist da dashboard (fase 2).
+- Tutta la configurazione operativa da UI.
+- IP troncati, retention 90 giorni, nessun DPO coinvolto.
+- **Priorità: prima `scuole` funzionante**, per spegnere il vecchio container.
 
-## 7. Scelte lasciate al builder (proposte, correggibili)
+## 7. Scelte del builder (correggibili)
 
-- ORM/migrazioni: stessa scelta di ComunicaPA.
-- Formato chiave API: `vpa_<prefisso>_<segreto>`.
-- Cron di default import `scuole`: 03:00 giornaliero.
-- Admin frontend minimale in v1 (fonti, import, client, audit).
+- ORM/migrazioni: come ComunicaPA.
+- Formato API key: `vpa1.<id base32>.<segreto base64url>` (separatore `.`,
+  non ambiguo).
+- Cron import `scuole`: 03:00 giornaliero; versioni conservate: ultime 3.
+- Soglia alert dataset vecchio: 3 giorni.
+- Durata modalità osservazione: decisa da admin, minimo consigliato 7 giorni.
 
-## 8. Domande aperte
+## 8. Domande aperte (non bloccano v1)
 
-- Cosa serve esattamente a TINN (dataset, formato, frequenza) per il primo
-  modulo privato.
+- Hostname interno dell'admin (al deploy).
+- Cosa serve a TINN e ai suoi applicativi (fase 4).
+- Tempi dell'aggiornamento del proxy (TLS PQ, gestione errori).
+
+## 9. Roadmap
+
+| Fase | Contenuto | Esito |
+|---|---|---|
+| **1 (v1)** | `scuole` pubblico, import, admin (fonti, import, allowlist, audit admin), CI/CD | vecchio container spento |
+| 2 | Contatori, alert, blocklist IP in dashboard | |
+| 3 | Client privati, API key, scope, audit richieste; porte separate; ProntoPA consuma `scuole` | |
+| 4 | Upstream proxy TINN | |
+| 5 | Upstream proxy PDND (finalità, AUDIT_REST_02) | |
