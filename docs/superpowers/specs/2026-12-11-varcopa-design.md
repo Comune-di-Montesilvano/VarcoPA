@@ -38,7 +38,8 @@ v1 comprende:
 - `GET /public/scuole` compatibile con `scuole.php` (§5.3).
 - Import MIUR robusto: fonte (URL che cambia ogni anno scolastico),
   pianificazione, stato e storico import gestiti da admin UI.
-- Allowlist origini gestita da admin UI, con modalità osservazione → blocco.
+- Chiavi pubbliche (`X-Api-Key`) con origini ammesse per chiave, gestite da
+  admin UI, con modalità osservazione → obbligatoria (§5.4.2).
 - Admin con login LDAP, audit delle azioni admin.
 - Fondamenta che le fasi successive non devono riscrivere: modello a moduli,
   crittografia (§5.4.1), regole di routing e path (§5.1), listener separati.
@@ -151,6 +152,8 @@ Tre ruoli, mappati su porte configurabili da `.env`:
   `%00`, doppia codifica, absolute-form, segmenti `.`/`..`. Routing
   **case-sensitive e strict** (`/PRIVATE/x` → 404).
 - Metodi: public solo `GET`/`HEAD`/`OPTIONS`.
+- Unica eccezione al prefisso `/public` sul listener pubblico: `/scuole.php`
+  (§5.3), dichiarato esplicitamente come route legacy, case-sensitive.
 
 ### 5.2 Modello a moduli
 
@@ -205,11 +208,40 @@ fase 3 anche ProntoPA via `/private`, al posto del suo download autonomo.
   e poi applica `limit`. Più corretto, risultati diversi quando i risultati
   superano il limite.
 - Dimensione: 1000 record ≈ 400 KB, sotto il limite ~1 MB del proxy.
-- Cache: risposte 200 `Cache-Control: public, max-age=3600` + `Vary: Origin`;
-  errori sempre `no-store`.
-- **Cutover**: nessun alias `/scuole.php`. Il vecchio container resta acceso
-  finché il sito non è passato al nuovo URL e il traffico verso il vecchio è a
-  zero; poi si spegne.
+- Cache: risposte 200 `Cache-Control: private, max-age=3600` + `Vary: Origin,
+  X-Api-Key` (solo cache del browser: una cache condivisa a monte
+  servirebbe la risposta saltando il controllo della chiave); errori sempre
+  `no-store`.
+- **Path legacy `/scuole.php` come sensore** (fase 1): serve a scovare i
+  client rimasti non aggiornati o non censiti.
+  - Il reverse proxy instrada `api.comune.montesilvano.pe.it/scuole.php` (e
+    `/api/scuole.php`, come oggi) verso il listener pubblico di VarcoPA al
+    posto del vecchio container.
+  - Stesso handler e stessi parametri di `/public/scuole`, ma comportamento
+    legacy: nessuna chiave richiesta, `Access-Control-Allow-Origin: *` come
+    oggi, così i client sconosciuti continuano a funzionare e si fanno
+    vedere.
+  - **Ogni chiamata viene registrata** come "client legacy": origine CORS
+    (header `Origin`, cioè il sito che chiama dal browser; vuoto per
+    chiamate server), `Referer`, IP troncato, user-agent troncato, aggregati
+    con primo/ultimo visto e contatore. Vista dedicata in dashboard admin.
+  - Dalla vista, azione **"censisci"**: crea una chiave pubblica con
+    quell'origine già tra le ammesse (o la aggiunge a una chiave esistente),
+    così l'origine CORS registrata diventa direttamente configurazione.
+  - Header `Deprecation: true` e `Link` alla documentazione del nuovo
+    endpoint.
+  - Interruttore da UI: **attivo** → **disattivato** (`410 Gone`,
+    `no-store`). Si spegne quando la vista legacy resta vuota per un periodo
+    deciso dall'admin.
+- **Cutover**:
+  1. VarcoPA in esercizio, primo import riuscito, chiave del sito creata.
+  2. Proxy: `/public`, `/private` e `/scuole.php` verso VarcoPA. Il vecchio
+     container non riceve più traffico e si spegne.
+  3. Sito aggiornato al nuovo URL con chiave; vista legacy per trovare gli
+     altri client e censirli (chiave pubblica o, se server, futura chiave
+     privata).
+  4. Vista legacy vuota → `/scuole.php` disattivato; chiavi pubbliche da
+     osservazione a obbligatorie.
 
 ### 5.4 Sicurezza
 
@@ -235,18 +267,36 @@ come da prassi TLS attuale. Non CNSA 2.0 (richiederebbe ML-KEM-1024/ML-DSA-87).
 autenticazione): certificati TLS pubblici, `client_assertion` RS256 imposta da
 PDND, firme cosign delle immagini, AD. La chiave PDND resta cifrata come sopra.
 
-#### 5.4.2 Origini e allowlist (v1)
+#### 5.4.2 Chiavi pubbliche e origini (v1)
 
-- Allowlist origini gestita da admin UI; seed: dominio del sito del Comune.
-- **Modalità osservazione** (default al go-live, almeno una settimana): le
-  richieste da origini non in allowlist sono servite ma registrate; poi
-  passaggio a **blocco** da UI.
-- In blocco: `Origin` presente e non ammesso → `403` con header CORS
-  (altrimenti il browser mostra solo un errore opaco) e `no-store`.
-  `Origin: null` trattato come non ammesso.
-- Richieste senza `Origin` (script, server): ammesse sul pubblico, soggette a
-  rate limit per IP.
-- **Fail-open controllato**: se Redis non risponde, allowlist e rate limit
+- **Chiave pubblica** per ogni consumatore del lato pubblico (sito, singoli
+  form, eventuali enti terzi), inviata nell'header **`X-Api-Key`** (mai in
+  query string: finirebbe in log, cronologia, `Referer`). Configurata negli
+  header della sorgente URL del componente Select di form.io (supporto da
+  verificare sulla versione in uso prima dell'implementazione).
+- **Non è un segreto**: arriva nel browser di chiunque apra il form. Serve a
+  identificare il consumatore, revocarlo/ruotarlo singolarmente, applicare
+  rate limit e statistiche per chiave. Non autorizza nulla di sensibile e
+  vale solo su `/public`. Non ferma chi la copia e usa `curl` falsificando
+  `Origin`: per quello resta il rate limit.
+- **Origini ammesse per chiave**, gestite da admin UI; seed: chiave del sito
+  con il dominio del sito del Comune.
+- Le chiavi pubbliche restano rileggibili dall'admin (parte segreta cifrata
+  con §5.4.1, non solo hash): vanno ricopiate nella configurazione dei form.
+- **Preflight CORS**: `X-Api-Key` è un header non semplice, il browser manda
+  `OPTIONS` senza chiave. Il preflight risponde con l'unione delle origini
+  ammesse di tutte le chiavi attive, `Access-Control-Allow-Headers:
+  X-Api-Key`, `Access-Control-Max-Age: 600`.
+- **Modalità osservazione** (default al go-live, almeno una settimana):
+  richieste senza chiave, con chiave ignota o da origine non ammessa per la
+  chiave sono servite ma registrate (aggregate, IP troncato); poi passaggio a
+  **obbligatoria** da UI.
+- In modalità obbligatoria: chiave mancante/ignota/revocata → `401`; origine
+  non ammessa per la chiave → `403`; sempre con header CORS (altrimenti il
+  browser mostra solo un errore opaco) e `no-store`. `Origin: null` = non
+  ammessa. Richieste senza `Origin` (script, server) con chiave valida:
+  ammesse, se la chiave lo consente (flag per chiave "uso server").
+- **Fail-open controllato**: se Redis non risponde, chiavi, origini e rate limit
   usano l'ultima copia in memoria del processo; il pubblico continua a
   rispondere.
 
@@ -363,9 +413,12 @@ Base: workflow di ComunicaPA `main`, adattati:
 - Modello hub: VarcoPA raccoglie e distribuisce; TINN centralizzato in
   VarcoPA perché lo useranno più applicativi; distribuzione in uscita
   possibile in futuro.
-- Nessun alias `/scuole.php`.
+- `/scuole.php` mantenuto come sensore dei client legacy, con registrazione
+  delle chiamate e interruttore da UI (sostituisce la decisione precedente
+  "nessun alias").
 - Crittografia post-quantum (§5.4.1).
-- Allowlist origini da UI; alert, contatori e blocklist da dashboard (fase 2).
+- Chiavi pubbliche in header `X-Api-Key` con origini ammesse per chiave, da
+  UI (fase 1); alert, contatori e blocklist da dashboard (fase 2).
 - Tutta la configurazione operativa da UI.
 - IP troncati, retention 90 giorni, nessun DPO coinvolto.
 - **Priorità: prima `scuole` funzionante**, per spegnere il vecchio container.
@@ -373,8 +426,10 @@ Base: workflow di ComunicaPA `main`, adattati:
 ## 7. Scelte del builder (correggibili)
 
 - ORM/migrazioni: come ComunicaPA.
-- Formato API key: `vpa1.<id base32>.<segreto base64url>` (separatore `.`,
-  non ambiguo).
+- Formato chiavi: pubblica `vpa1p.<id base32>.<segreto base64url>`, privata
+  (fase 3) `vpa1s.<id base32>.<segreto base64url>` (separatore `.`, non
+  ambiguo; il tipo è nel prefisso, una chiave privata usata su `/public` o
+  viceversa viene rifiutata).
 - Cron import `scuole`: 03:00 giornaliero; versioni conservate: ultime 3.
 - Soglia alert dataset vecchio: 3 giorni.
 - Durata modalità osservazione: decisa da admin, minimo consigliato 7 giorni.
@@ -389,7 +444,7 @@ Base: workflow di ComunicaPA `main`, adattati:
 
 | Fase | Contenuto | Esito |
 |---|---|---|
-| **1 (v1)** | `scuole` pubblico, import, admin (fonti, import, allowlist, audit admin), CI/CD | vecchio container spento |
+| **1 (v1)** | `scuole` pubblico + sensore `/scuole.php`, import, admin (fonti, import, chiavi pubbliche e origini, client legacy, audit admin), CI/CD | vecchio container spento |
 | 2 | Contatori, alert, blocklist IP in dashboard | |
 | 3 | Client privati, API key, scope, audit richieste; porte separate; ProntoPA consuma `scuole` | |
 | 4 | Upstream proxy TINN | |
