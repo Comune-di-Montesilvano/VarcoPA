@@ -300,6 +300,24 @@ PDND, firme cosign delle immagini, AD. La chiave PDND resta cifrata come sopra.
   usano l'ultima copia in memoria del processo; il pubblico continua a
   rispondere.
 
+#### 5.4.2-bis Registrazione di ogni chiamata non autorizzata (v1)
+
+Ogni richiesta rifiutata o non autorizzata, su qualunque listener, viene
+registrata, in entrambe le modalità (osservazione e obbligatoria):
+- chiave mancante, ignota, revocata o di tipo sbagliato (`401`);
+- origine non ammessa per la chiave (`403`);
+- path non canonico (`400`), metodo non ammesso (`405`), route inesistente
+  (`404`, es. scansioni di `/private/...` o `/admin`);
+- rate limit superato (`429`);
+- login admin fallito (anche nell'audit admin);
+- in modalità osservazione, le richieste che sarebbero state rifiutate.
+
+Dati registrati: tipo, chiave (id, se presente), origine CORS, `Referer`,
+path (troncato), IP troncato, user-agent troncato, aggregati per giorno con
+contatore, primo/ultimo visto; cardinalità limitata come §5.4.3. Vista
+"Accessi non autorizzati" in dashboard admin già in v1, filtrabile per tipo;
+alert, soglie e blocklist arrivano in fase 2.
+
 #### 5.4.3 Contatori, alert, blocklist (fase 2)
 
 - Contatori per origine non ammessa e per IP, aggregati per finestra

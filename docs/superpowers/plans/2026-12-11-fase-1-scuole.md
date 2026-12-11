@@ -176,7 +176,7 @@ it('hmacSha384 produce 48 byte', () => expect(hmacSha384(key, 'a')).toHaveLength
   - `import_runs(id uuid pk, dataset, trigger text check in ('cron','manual'), status text check in ('running','succeeded','pending_confirmation','failed'), started_at, finished_at, rows int, error text, version_id uuid null)`
   - `scuole(version_id uuid, codice_scuola text, nome_scuola, codice_istituto_riferimento, denominazione_istituto, grado_istruzione, comune, provincia, regione, indirizzo, email, sede_direttivo, pk(version_id, codice_scuola))` + indice `(version_id, nome_scuola)`
   - `public_keys(id text pk, name text, secret_enc text, origins text[], allow_server bool, status text check in ('active','revoked'), created_by, created_at, revoked_at, last_used_at)`
-  - `access_observations(id bigserial, kind text check in ('no_key','unknown_key','origin_not_allowed','legacy'), key_id text null, origin text, referer text, ip_trunc text, user_agent text, day date, count bigint, first_seen, last_seen, unique(kind, coalesce(key_id,''), origin, referer, ip_trunc, user_agent, day))`
+  - `access_observations(id bigserial, surface text check in ('public','private','admin'), kind text check in ('no_key','unknown_key','origin_not_allowed','bad_path','method_not_allowed','not_found','rate_limited','login_failed','legacy'), status int, key_id text null, origin text, referer text, path text, ip_trunc text, user_agent text, day date, count bigint, first_seen, last_seen, unique(surface, kind, status, coalesce(key_id,''), origin, referer, path, ip_trunc, user_agent, day))` — `path` senza query string, max 200 caratteri
   - `admin_audit(id bigserial, at, actor text, action text, target text, before jsonb, after jsonb)`
   - `admin_sessions(id_hash bytea pk, username, role, created_at, expires_at, revoked_at)`
 ```ts
@@ -275,7 +275,8 @@ it('route admin non esiste sul listener public', async () => request(publicApp.g
 export function isCanonicalRequestTarget(raw: string): boolean;
 export function resolveClientIp(peer: string, xff: string | undefined, trustedCidrs: string[]): string;
 export function truncateIp(ip: string): string;          // IPv4 → a.b.c.0/24, IPv6 → /48
-export function applyHardening(app: INestApplication, role: Role | 'public+private', cfg: BootstrapConfig): void;
+export type RejectHook = (req: Request, status: number, kind: 'bad_path' | 'method_not_allowed' | 'not_found') => void;
+export function applyHardening(app: INestApplication, role: Role | 'public+private', cfg: BootstrapConfig, onReject?: RejectHook): void; // onReject chiamato su 400 path, 405, 404 finale
 // middleware in ordine: request-target (400) → metodi (public: GET/HEAD/OPTIONS, altrimenti 405) → body limit 64kb → header sicurezza → client ip in req.clientIp
 export class JsonErrorFilter implements ExceptionFilter {} // body { errore }, Cache-Control no-store, nessuno stack
 ```
@@ -492,14 +493,15 @@ export class PublicKeysService {
 export type AccessDecision =
   | { allow: true; corsOrigin: string | null; observe?: ObservationKind; keyId: string | null }
   | { allow: false; status: 401 | 403; corsOrigin: string | null; observe: ObservationKind; keyId: string | null };
-export type ObservationKind = 'no_key' | 'unknown_key' | 'origin_not_allowed' | 'legacy';
+export type ObservationKind = 'no_key' | 'unknown_key' | 'origin_not_allowed' | 'bad_path' | 'method_not_allowed' | 'not_found' | 'rate_limited' | 'login_failed' | 'legacy';
 export function decidePublicAccess(input: { mode: 'observe' | 'enforce'; key: ParsedKey | null; record: PublicKeyRecord | null; secretOk: boolean; origin: string | undefined }): AccessDecision;
 export function preflightAllowed(origin: string | undefined, allOrigins: Set<string>): boolean;
 export class ConfigCache { snapshot(): AccessSnapshot } // chiavi attive + origini + mode; refresh da DB ogni 30 s e su evento Redis 'access:changed'; se refresh fallisce tiene l'ultima copia
-export class ObservationsService { record(o: { kind: ObservationKind; keyId: string | null; origin: string; referer: string; ip: string; userAgent: string }): void; } // buffer in memoria, flush ogni 10 s con upsert count+1; tetto 5000 righe/giorno, oltre → riga '(altro)'
+export class ObservationsService { record(o: { surface: Role; kind: ObservationKind; status: number; keyId: string | null; origin: string; referer: string; path: string; ip: string; userAgent: string }): void; } // buffer in memoria, flush ogni 10 s con upsert count+1; tetto 5000 righe/giorno, oltre → riga '(altro)'; tronca IP, path (200, senza query), UA (200)
+export function recordRejection(req: Request, status: number, kind: ObservationKind, surface: Role): void; // helper usato da request-target, metodi, 404, guard, rate limit
 export class RateLimitService { hit(bucket: string, limit: number, windowSec: number): Promise<boolean> } // Redis INCR+EXPIRE; Redis giù → contatore in memoria
 ```
-Regole `decidePublicAccess` (spec §5.4.2): chiave privata o non parsabile → `unknown_key`; `Origin` `null` = non ammessa; origine presente e non in `record.origins` → `origin_not_allowed`; origine assente e `!allowServer` → `origin_not_allowed`; in `observe` ogni caso negativo → `allow: true` + `observe`; in `enforce` → 401 (no/unknown key) o 403 (origine). `corsOrigin` = origine solo se in unione origini ammesse. Confronto segreto con `timingSafeEqualStr`. Middleware montato su `/public/*`: `OPTIONS` → 204 con `Access-Control-Allow-Origin` (se ammessa), `Access-Control-Allow-Methods: GET, OPTIONS`, `Access-Control-Allow-Headers: X-Api-Key`, `Access-Control-Max-Age: 600`; rate limit: 120 req/min per chiave, 60 req/min per IP troncato senza chiave → 429 `no-store`; aggiorna `last_used_at` in modo asincrono (max 1/min per chiave).
+Registrazione di ogni rifiuto (spec §5.4.2-bis): `recordRejection` viene chiamato dal middleware request-target (400), dal middleware metodi (405), da un handler finale 404 su ogni listener, dal middleware chiavi (401/403, anche in enforce), dal rate limit (429) e dal login admin fallito (Task 13, `surface: 'admin'`, `kind: 'login_failed'`). Il middleware di Task 6 accetta un hook `onReject(req, status, kind)` iniettato qui, così Task 6 non dipende da Task 11. Regole `decidePublicAccess` (spec §5.4.2): chiave privata o non parsabile → `unknown_key`; `Origin` `null` = non ammessa; origine presente e non in `record.origins` → `origin_not_allowed`; origine assente e `!allowServer` → `origin_not_allowed`; in `observe` ogni caso negativo → `allow: true` + `observe`; in `enforce` → 401 (no/unknown key) o 403 (origine). `corsOrigin` = origine solo se in unione origini ammesse. Confronto segreto con `timingSafeEqualStr`. Middleware montato su `/public/*`: `OPTIONS` → 204 con `Access-Control-Allow-Origin` (se ammessa), `Access-Control-Allow-Methods: GET, OPTIONS`, `Access-Control-Allow-Headers: X-Api-Key`, `Access-Control-Max-Age: 600`; rate limit: 120 req/min per chiave, 60 req/min per IP troncato senza chiave → 429 `no-store`; aggiorna `last_used_at` in modo asincrono (max 1/min per chiave).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -517,6 +519,14 @@ it('chiave revocata → 401 entro un refresh', async () => { await keys.revoke(i
 it('Redis giù: richiesta pubblica servita con ultima config', async () => { await redis.disconnect(); await request(app).get('/public/scuole').set('X-Api-Key', token).set('Origin', SITE).expect(200); });
 it('osservazioni: IP troncato e cardinalità limitata', async () => { for (let i = 0; i < 6000; i++) obs.record({ ...o, origin: `https://o${i}.example` }); await obs.flush(); expect(await countRows()).toBeLessThanOrEqual(5001); expect(await anyIpNotTruncated()).toBe(false); });
 it('rate limit → 429', async () => { for (let i = 0; i < 120; i++) await hit(); await request(app).get('/public/scuole').set('X-Api-Key', token).set('Origin', SITE).expect(429); });
+it.each([
+  ['enforce senza chiave', () => request(enforceApp).get('/public/scuole').set('Origin', SITE), 'no_key', 401],
+  ['origine non ammessa', () => request(enforceApp).get('/public/scuole').set('X-Api-Key', token).set('Origin', 'https://evil.example'), 'origin_not_allowed', 403],
+  ['path non canonico', () => request(app).get('/public/%2e%2e/private'), 'bad_path', 400],
+  ['metodo non ammesso', () => request(app).post('/public/scuole'), 'method_not_allowed', 405],
+  ['scansione /private sul pubblico', () => request(app).get('/private/qualcosa'), 'not_found', 404],
+])('ogni rifiuto è registrato: %s', async (_n, call, kind, status) => { await call(); await obs.flush(); expect(await lastObservation()).toMatchObject({ kind, status, surface: 'public' }); });
+it('registra il path senza query string', async () => { await request(app).get('/private/x?token=SEGRETO'); await obs.flush(); const o = await lastObservation(); expect(o.path).toBe('/private/x'); expect(JSON.stringify(o)).not.toContain('SEGRETO'); });
 ```
 
 - [ ] **Step 2: Run** `docker compose run --rm backend pnpm test -- src/access` — Expected: FAIL.
@@ -590,6 +600,7 @@ it('sesto tentativo fallito → 429', async () => { for (let i = 0; i < 5; i++) 
 it('dopo authRealSeen il mock è rifiutato', async () => { await settings.set('system.authRealSeen' as any, true, 'sys'); await expect(assertAuthModeAllowed(mockCfg, settings)).rejects.toThrow(); });
 it('audit non salva segreti', async () => { await audit.log({ actor: 'a', action: 'x', target: 't', after: { token: 'vpa1p.X', name: 'n' } }); expect(JSON.stringify(await ds.query('select after from admin_audit'))).not.toContain('vpa1p.X'); });
 it('filtro LDAP con caratteri speciali non altera la query', async () => expect(await ldap.authenticate('a*)(uid=*', 'x')).toBeNull());
+it('login fallito registrato come rifiuto admin', async () => { await login('admin', 'x'); await obs.flush(); expect(await lastObservation()).toMatchObject({ surface: 'admin', kind: 'login_failed', status: 401 }); });
 ```
 
 - [ ] **Step 2: Run** `docker compose run --rm backend pnpm test -- src/admin` — Expected: FAIL.
@@ -612,7 +623,7 @@ it('filtro LDAP con caratteri speciali non altera la query', async () => expect(
   - `POST /imports/:dataset/run` (accoda job), `GET /imports/:dataset?limit=50`, `POST /imports/:dataset/versions/:id/confirm`, `POST /imports/:dataset/rollback`
   - `GET /public-keys`, `POST /public-keys` → `{record, token}`, `GET /public-keys/:id/reveal` → `{token}` (audit `reveal`), `PATCH /public-keys/:id`, `POST /public-keys/:id/revoke`
   - `GET /access/mode`, `PUT /access/mode` `{mode:'observe'|'enforce'}`
-  - `GET /access/observations?kind=&days=7`, aggregati per `(kind, key_id, origin, referer, ip_trunc)` con somma `count`, `first_seen`, `last_seen`
+  - `GET /access/observations?surface=&kind=&status=&days=7`, aggregati per `(surface, kind, status, key_id, origin, referer, path, ip_trunc)` con somma `count`, `first_seen`, `last_seen` (vista "Accessi non autorizzati")
   - `GET /legacy` (osservazioni kind `legacy`), `PUT /legacy` `{state:'on'|'off'}`, `POST /legacy/enroll` `{origin, keyId?: string, name?: string}` → aggiunge l'origine a una chiave esistente o crea una nuova chiave (risposta come `POST /public-keys`)
   - `GET /audit?limit=100&before=`
   - `GET /dashboard` → `{ datasets: [{ dataset, activeVersionId, rows, activatedAt, lastRun: {status, finishedAt, error} , alerts: ('import_failed'|'stale'|'pending_confirmation'|'no_active_version')[] }], legacyCallers7d: number, unknownAccess7d: number, accessMode }` (`stale` = `activatedAt` più vecchio di `alerts.staleDays`)
@@ -649,7 +660,7 @@ it('retention cancella osservazioni oltre 90 giorni', async () => { await insert
 - Consumes: API Task 14 (tipi in `packages/shared-types` se servono a entrambi; altrimenti in `src/api.ts`).
 - Produces: SPA servita da nginx unprivileged (porta 8080 nel container); `nginx/default.conf` inoltra **solo** `location /api/admin/` → `http://backend:${ADMIN_PORT}`; ogni altro `/api/` → 404. Nessun token in `localStorage`: solo cookie. Header CSP restrittiva sulla SPA.
 
-Pagine: **Dashboard** (card per dataset con alert, numero client legacy 7 gg, accessi non autorizzati 7 gg, modalità accesso); **Fonti** (URL, cron, abilitata, soglia); **Import** (storico, "Importa ora", conferma versione in attesa, rollback); **Chiavi pubbliche** (crea → mostra token con copia + istruzioni form.io header `X-Api-Key`; origini; revoca; "mostra chiave"); **Accessi** (modalità osserva/obbligatoria con conferma, tabella osservazioni); **Client legacy** (tabella origine/referer/IP/UA/contatore/ultimo visto, azione "Censisci", interruttore attivo/disattivato con conferma); **Audit**. Ruolo `viewer`: azioni nascoste e disabilitate.
+Pagine: **Dashboard** (card per dataset con alert, numero client legacy 7 gg, accessi non autorizzati 7 gg, modalità accesso); **Fonti** (URL, cron, abilitata, soglia); **Import** (storico, "Importa ora", conferma versione in attesa, rollback); **Chiavi pubbliche** (crea → mostra token con copia + istruzioni form.io header `X-Api-Key`; origini; revoca; "mostra chiave"); **Accessi non autorizzati** (modalità osserva/obbligatoria con conferma, tabella di tutti i rifiuti filtrabile per superficie/tipo/status, con path, origine, IP troncato, contatore); **Client legacy** (tabella origine/referer/IP/UA/contatore/ultimo visto, azione "Censisci", interruttore attivo/disattivato con conferma); **Audit**. Ruolo `viewer`: azioni nascoste e disabilitate.
 
 - [ ] **Step 1: Write the failing tests**
 
