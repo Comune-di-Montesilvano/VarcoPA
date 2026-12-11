@@ -1,7 +1,7 @@
 import { Module, type DynamicModule, type INestApplication, type Type } from '@nestjs/common';
 import { DiscoveryModule, DiscoveryService, NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import type { BootstrapConfig } from '../config/bootstrap-config.js';
 import { applyHardening, type RejectHook } from './hardening.js';
 import { assertNoModulePaths, assertSurfaceDeclarations, type SurfaceAppRole } from './surface.decorator.js';
@@ -14,6 +14,13 @@ function rootModuleFor(role: SurfaceAppRole, modules: Array<Type | DynamicModule
   return { module: SurfaceRootModule, imports: [DiscoveryModule, ...modules] };
 }
 
+export interface SurfaceAppOptions {
+  /** Notifica dei rifiuti (400, 405, 404 di routing). */
+  onReject?: RejectHook;
+  /** Middleware montati dopo l'hardening e prima delle route (es. accesso a /public). */
+  middleware?: RequestHandler[];
+}
+
 /**
  * Crea l'app Nest di un listener: monta solo i moduli passati e rifiuta
  * l'avvio, prima di init(), se un controller non dichiara questo ruolo. Cosi'
@@ -24,8 +31,9 @@ export async function createSurfaceApp(
   role: SurfaceAppRole,
   modules: Array<Type | DynamicModule>,
   cfg: BootstrapConfig,
-  onReject?: RejectHook,
+  options: SurfaceAppOptions | RejectHook = {},
 ): Promise<INestApplication> {
+  const { onReject, middleware = [] } = typeof options === 'function' ? { onReject: options } : options;
   // Express 5 legge "case sensitive routing" e "strict routing" solo quando crea
   // il router, al primo use(): ExpressAdapter lo fa nel costruttore, quindi le
   // impostazioni vanno applicate a un'istanza nostra prima di passarla all'adapter.
@@ -58,6 +66,7 @@ export async function createSurfaceApp(
 
   try {
     applyHardening(app, role, cfg, onReject);
+    for (const mw of middleware) app.use(mw);
     await app.init();
     return app;
   } catch (err) {

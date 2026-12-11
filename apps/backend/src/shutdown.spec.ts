@@ -36,4 +36,13 @@ describe('createCloseAll', () => {
     await expect(createCloseAll([app], ds, log)()).resolves.toBeUndefined();
     expect(log).toHaveBeenCalledTimes(2);
   });
+
+  it('chiude afterApps dopo le app e prima del DataSource (osservazioni scritte con il pool aperto)', async () => {
+    const order: string[] = [];
+    const app = { close: vi.fn(async () => void order.push('app')) };
+    const access = { close: vi.fn(async () => void order.push('access')) };
+    const ds = { destroy: vi.fn(async () => void order.push('ds')) };
+    await createCloseAll([app], ds, vi.fn(), [access])();
+    expect(order).toEqual(['app', 'access', 'ds']);
+  });
 });

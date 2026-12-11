@@ -1,0 +1,79 @@
+import { Logger } from '@nestjs/common';
+
+/** Sottoinsieme di ioredis usato: MULTI con INCR + EXPIRE. */
+export interface RateLimitPipeline {
+  incr(key: string): RateLimitPipeline;
+  expire(key: string, seconds: number): RateLimitPipeline;
+  exec(): Promise<[Error | null, unknown][] | null>;
+}
+export interface RateLimitRedis {
+  multi(): RateLimitPipeline;
+}
+
+const MEMORY_MAX_BUCKETS = 50_000;
+
+/**
+ * Rate limit a finestra fissa (allineata all'epoca): Redis INCR+EXPIRE, cosi'
+ * il conteggio e' condiviso tra processi. Redis giu' o lento → contatore in
+ * memoria di processo (fail-open controllato, spec §5.4.2).
+ */
+export class RateLimitService {
+  private readonly logger = new Logger('RateLimitService');
+  private readonly memory = new Map<string, { window: number; count: number; expiresAt: number }>();
+  private redisDown = false;
+
+  constructor(
+    private readonly redis: RateLimitRedis | null,
+    private readonly now: () => number = Date.now,
+    private readonly prefix = 'rl:',
+  ) {}
+
+  /** true se la richiesta rientra nel limite (contata), false se lo supera. */
+  async hit(bucket: string, limit: number, windowSec: number): Promise<boolean> {
+    const window = Math.floor(this.now() / 1000 / windowSec);
+    if (this.redis) {
+      try {
+        const key = `${this.prefix}${bucket}:${windowSec}:${window}`;
+        const res = await this.redis.multi().incr(key).expire(key, windowSec + 1).exec();
+        const count = Number(res?.[0]?.[1]);
+        if (res === null || res[0]?.[0] || !Number.isFinite(count)) throw new Error('risposta MULTI non valida');
+        if (this.redisDown) {
+          this.redisDown = false;
+          this.logger.log('Redis di nuovo disponibile per il rate limit');
+        }
+        return count <= limit;
+      } catch (err) {
+        if (!this.redisDown) {
+          this.redisDown = true;
+          this.logger.warn(`Redis non disponibile, rate limit in memoria: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+    return this.memoryHit(bucket, windowSec, window, limit);
+  }
+
+  /** Secondi fino alla fine della finestra corrente (header Retry-After). */
+  retryAfter(windowSec: number): number {
+    const nowSec = this.now() / 1000;
+    return Math.max(1, Math.ceil((Math.floor(nowSec / windowSec) + 1) * windowSec - nowSec));
+  }
+
+  private memoryHit(bucket: string, windowSec: number, window: number, limit: number): boolean {
+    const key = `${bucket}:${windowSec}`;
+    let e = this.memory.get(key);
+    if (!e || e.window !== window) {
+      if (!e && this.memory.size >= MEMORY_MAX_BUCKETS) this.prune();
+      e = { window, count: 0, expiresAt: (window + 1) * windowSec * 1000 };
+      this.memory.set(key, e);
+    }
+    e.count++;
+    return e.count <= limit;
+  }
+
+  /** Toglie le finestre scadute; se non basta, svuota (memoria limitata prima di tutto). */
+  private prune(): void {
+    const t = this.now();
+    for (const [k, v] of this.memory) if (v.expiresAt <= t) this.memory.delete(k);
+    if (this.memory.size >= MEMORY_MAX_BUCKETS) this.memory.clear();
+  }
+}

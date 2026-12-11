@@ -1,0 +1,273 @@
+import { Logger } from '@nestjs/common';
+import type { Request } from 'express';
+import type { Role } from '../config/bootstrap-config.js';
+import { truncateIp } from '../http/client-ip.js';
+import type { ObservationKind } from './access-policy.js';
+
+export interface ObservationInput {
+  surface: Role;
+  kind: ObservationKind;
+  status: number;
+  keyId: string | null;
+  origin: string;
+  referer: string;
+  path: string;
+  ip: string;
+  userAgent: string;
+}
+
+/** Riga normalizzata: valori ASCII stampabili, troncati ai limiti delle colonne. */
+export interface ObservationRow {
+  surface: Role;
+  kind: ObservationKind;
+  status: number;
+  keyId: string | null;
+  origin: string;
+  referer: string;
+  path: string;
+  ipTrunc: string;
+  userAgent: string;
+  day: string;
+}
+
+export interface ObservationsDb {
+  query(sql: string, params?: unknown[]): Promise<unknown>;
+  transaction<T>(run: (m: { query(sql: string, params?: unknown[]): Promise<unknown> }) => Promise<T>): Promise<T>;
+}
+
+/** Limiti delle colonne (CHECK in access_observations). */
+export const LIMITS = { origin: 255, referer: 512, path: 200, ipTrunc: 64, userAgent: 200, keyId: 64 } as const;
+/** Tetto di righe per giorno; oltre, le nuove combinazioni confluiscono nella riga "(altro)". */
+export const DAILY_ROW_CAP = 5000;
+export const OTHER = '(altro)';
+const FLUSH_INTERVAL_MS = 10_000;
+const SURFACES: readonly Role[] = ['public', 'private', 'admin'];
+
+/**
+ * Prima ASCII (ogni carattere fuori da 0x20-0x7E → "?"), poi troncamento:
+ * cosi' la lunghezza in caratteri e' anche quella in byte e la riga resta
+ * entro il limite dell'indice btree di dedup (Task 4).
+ */
+export function sanitize(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[^\x20-\x7e]/g, '?').slice(0, max);
+}
+
+/** Toglie query string e frammento: possono contenere chiavi o dati personali. */
+export function withoutQuery(url: string): string {
+  const cut = url.search(/[?#]/);
+  return cut === -1 ? url : url.slice(0, cut);
+}
+
+function safeTruncateIp(ip: string): string {
+  try {
+    return truncateIp(ip);
+  } catch {
+    return '';
+  }
+}
+
+/** Giorno UTC (YYYY-MM-DD) dell'istante dato. */
+const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+export function normalizeObservation(o: ObservationInput, now: number): ObservationRow {
+  const keyId = o.keyId === null ? null : sanitize(o.keyId, LIMITS.keyId);
+  return {
+    surface: SURFACES.includes(o.surface) ? o.surface : 'public',
+    kind: o.kind,
+    status: Number.isInteger(o.status) ? o.status : 0,
+    keyId: keyId === '' ? null : keyId,
+    origin: sanitize(o.origin, LIMITS.origin),
+    referer: sanitize(withoutQuery(typeof o.referer === 'string' ? o.referer : ''), LIMITS.referer),
+    path: sanitize(withoutQuery(typeof o.path === 'string' ? o.path : ''), LIMITS.path),
+    // Mai l'IP completo: solo /24 o /48 (spec §5.4.3); IP non valido → ''.
+    ipTrunc: sanitize(safeTruncateIp(typeof o.ip === 'string' ? o.ip : ''), LIMITS.ipTrunc),
+    userAgent: sanitize(o.userAgent, LIMITS.userAgent),
+    day: dayOf(now),
+  };
+}
+
+/** Riga "(altro)" in cui confluiscono le combinazioni oltre il tetto. */
+function otherRow(r: ObservationRow): ObservationRow {
+  return { ...r, keyId: null, origin: OTHER, referer: '', path: OTHER, ipTrunc: '', userAgent: '' };
+}
+
+interface Entry {
+  row: ObservationRow;
+  count: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+const entryKey = (r: ObservationRow) =>
+  JSON.stringify([r.surface, r.kind, r.status, r.keyId ?? '', r.origin, r.referer, r.path, r.ipTrunc, r.userAgent, r.day]);
+
+function header(req: Request, name: string): string {
+  const v = req.headers[name];
+  return typeof v === 'string' ? v : '';
+}
+
+/**
+ * Registrazione aggregata delle chiamate rifiutate o non autorizzate (spec
+ * §5.4.2-bis): buffer in memoria, flush ogni 10 s con upsert count+n. Al piu'
+ * DAILY_ROW_CAP righe nuove al giorno; il buffer stesso e' limitato allo
+ * stesso tetto. record() non lancia e non attende mai.
+ */
+export class ObservationsService {
+  private readonly logger = new Logger('ObservationsService');
+  private buffer = new Map<string, Entry>();
+  private flushing: Promise<void> = Promise.resolve();
+  private timer: NodeJS.Timeout | undefined;
+
+  constructor(
+    private readonly db: ObservationsDb,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  record(o: ObservationInput): void {
+    try {
+      const t = this.now();
+      this.add(normalizeObservation(o, t), 1, t, t);
+    } catch (err) {
+      this.logger.error(`osservazione scartata: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Rifiuto di una richiesta: legge da req solo header e path (mai query, mai X-Api-Key). */
+  recordRejection(req: Request, status: number, kind: ObservationKind, surface: Role, keyId: string | null = null): void {
+    this.record({
+      surface,
+      kind,
+      status,
+      keyId,
+      origin: header(req, 'origin'),
+      referer: header(req, 'referer'),
+      path: typeof req.originalUrl === 'string' ? req.originalUrl : '',
+      ip: req.clientIp ?? '',
+      userAgent: header(req, 'user-agent'),
+    });
+  }
+
+  private add(row: ObservationRow, count: number, firstSeen: number, lastSeen: number): void {
+    let key = entryKey(row);
+    if (!this.buffer.has(key) && this.buffer.size >= DAILY_ROW_CAP) {
+      row = otherRow(row);
+      key = entryKey(row);
+    }
+    const e = this.buffer.get(key);
+    if (e) {
+      e.count += count;
+      e.firstSeen = Math.min(e.firstSeen, firstSeen);
+      e.lastSeen = Math.max(e.lastSeen, lastSeen);
+    } else {
+      this.buffer.set(key, { row, count, firstSeen, lastSeen });
+    }
+  }
+
+  start(): void {
+    this.timer = setInterval(() => void this.flush(), FLUSH_INTERVAL_MS);
+    this.timer.unref();
+  }
+
+  /** Ferma il timer e scrive quanto resta. */
+  async stop(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    await this.flush();
+  }
+
+  /** Flush serializzati; in caso di errore le voci tornano nel buffer (sempre entro il tetto). */
+  flush(): Promise<void> {
+    this.flushing = this.flushing.then(async () => {
+      if (this.buffer.size === 0) return;
+      const entries = [...this.buffer.values()];
+      this.buffer = new Map();
+      try {
+        const days = new Set(entries.map((e) => e.row.day));
+        for (const day of days) await this.write(day, entries.filter((e) => e.row.day === day));
+      } catch (err) {
+        this.logger.error(`flush osservazioni fallito: ${err instanceof Error ? err.message : String(err)}`);
+        for (const e of entries) this.add(e.row, e.count, e.firstSeen, e.lastSeen);
+      }
+    });
+    return this.flushing;
+  }
+
+  private async write(day: string, entries: Entry[]): Promise<void> {
+    await this.db.transaction(async (m) => {
+      // Un solo writer per volta: il conteggio delle righe del giorno resta valido fino al commit.
+      await m.query("select pg_advisory_xact_lock(hashtext('access_observations'))");
+      const updated = (await m.query(UPDATE_EXISTING, [day, ...columns(entries)])) as { idx: string }[];
+      const done = new Set(updated.map((u) => Number(u.idx)));
+      const fresh = entries.filter((_e, i) => !done.has(i + 1));
+      if (fresh.length === 0) return;
+      const counted = (await m.query('select count(*)::int as n from access_observations where day = $1', [day])) as { n: number }[];
+      let room = Math.max(0, DAILY_ROW_CAP - (counted[0]?.n ?? 0));
+      // Chiave unica per lotto: ON CONFLICT non puo' toccare due volte la stessa riga.
+      const batch = new Map<string, Entry>();
+      const merge = (e: Entry) => {
+        const k = entryKey(e.row);
+        const o = batch.get(k);
+        if (!o) return void batch.set(k, { ...e });
+        o.count += e.count;
+        o.firstSeen = Math.min(o.firstSeen, e.firstSeen);
+        o.lastSeen = Math.max(o.lastSeen, e.lastSeen);
+      };
+      for (const e of fresh) {
+        if (e.row.origin === OTHER && e.row.path === OTHER) {
+          // Gia' "(altro)": sempre ammessa (al piu' una per superficie/tipo/status/giorno).
+          merge(e);
+        } else if (room > 0) {
+          merge(e);
+          room--;
+        } else {
+          merge({ ...e, row: otherRow(e.row) });
+        }
+      }
+      const all = [...batch.values()];
+      await m.query(UPSERT, [day, ...columns(all)]);
+    });
+  }
+}
+
+/** Colonne come array paralleli per unnest(): una sola query per lotto. */
+function columns(entries: Entry[]): unknown[] {
+  return [
+    entries.map((e) => e.row.surface),
+    entries.map((e) => e.row.kind),
+    entries.map((e) => e.row.status),
+    entries.map((e) => e.row.keyId),
+    entries.map((e) => e.row.origin),
+    entries.map((e) => e.row.referer),
+    entries.map((e) => e.row.path),
+    entries.map((e) => e.row.ipTrunc),
+    entries.map((e) => e.row.userAgent),
+    entries.map((e) => e.count),
+    entries.map((e) => new Date(e.firstSeen).toISOString()),
+    entries.map((e) => new Date(e.lastSeen).toISOString()),
+  ];
+}
+
+const INPUT = `select * from unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+    $10::text[], $11::bigint[], $12::timestamptz[], $13::timestamptz[])
+  with ordinality as t(surface, kind, status, key_id, origin, referer, path, ip_trunc, user_agent, cnt, first_seen, last_seen, idx)`;
+
+// UPDATE dentro una CTE: il comando di primo livello e' una SELECT, quindi il
+// driver ritorna sempre le righe (TypeORM per UPDATE ritornerebbe [righe, conteggio]).
+const UPDATE_EXISTING = `with input as (${INPUT}), upd as (
+  update access_observations a
+     set count = a.count + i.cnt, first_seen = least(a.first_seen, i.first_seen), last_seen = greatest(a.last_seen, i.last_seen)
+    from input i
+   where a.day = $1::date and a.surface = i.surface and a.kind = i.kind and a.status = i.status
+     and coalesce(a.key_id, '') = coalesce(i.key_id, '') and a.origin = i.origin and a.referer = i.referer
+     and a.path = i.path and a.ip_trunc = i.ip_trunc and a.user_agent = i.user_agent
+  returning i.idx)
+  select idx from upd`;
+
+const UPSERT = `with input as (${INPUT})
+  insert into access_observations (surface, kind, status, key_id, origin, referer, path, ip_trunc, user_agent, day, count, first_seen, last_seen)
+  select surface, kind, status, key_id, origin, referer, path, ip_trunc, user_agent, $1::date, cnt, first_seen, last_seen from input
+  on conflict (surface, kind, status, coalesce(key_id, ''), origin, referer, path, ip_trunc, user_agent, day)
+  do update set count = access_observations.count + excluded.count,
+                first_seen = least(access_observations.first_seen, excluded.first_seen),
+                last_seen = greatest(access_observations.last_seen, excluded.last_seen)`;

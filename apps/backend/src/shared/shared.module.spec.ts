@@ -5,6 +5,10 @@ import request from 'supertest';
 import type { BootstrapConfig } from '../config/bootstrap-config.js';
 import { Scope, Surface } from '../http/surface.decorator.js';
 import { createSurfaceApp } from '../http/create-surface-app.js';
+import { AccessRuntime } from '../access/access-runtime.js';
+import { ObservationsService } from '../access/observations.service.js';
+import { PublicKeysService } from '../access/public-keys.service.js';
+import { AppSettingsService } from '../settings/app-settings.service.js';
 import { BOOTSTRAP_CONFIG, SharedModule } from './shared.module.js';
 
 @Surface('public')
@@ -47,5 +51,25 @@ describe('SharedModule', () => {
       await adm.close();
     }
     expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('nell\'api esporta i servizi del livello di accesso (stesse istanze per ogni listener)', async () => {
+    const access = {
+      settings: { tag: 'settings' },
+      cache: { tag: 'cache' },
+      observations: { tag: 'obs' },
+      rateLimit: { tag: 'rl' },
+      publicKeys: { tag: 'keys' },
+    } as unknown as AccessRuntime;
+    const shared = SharedModule.forRoot({ config: cfg, dataSource: fakeDs, access });
+    const pub = await createSurfaceApp('public', [shared, PublicFeature], cfg);
+    try {
+      expect(pub.get(AccessRuntime)).toBe(access);
+      expect(pub.get(PublicKeysService)).toBe(access.publicKeys);
+      expect(pub.get(ObservationsService)).toBe(access.observations);
+      expect(pub.get(AppSettingsService)).toBe(access.settings);
+    } finally {
+      await pub.close();
+    }
   });
 });

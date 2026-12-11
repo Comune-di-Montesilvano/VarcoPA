@@ -1,0 +1,123 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { Request } from 'express';
+import {
+  DAILY_ROW_CAP,
+  ObservationsService,
+  normalizeObservation,
+  sanitize,
+  withoutQuery,
+  type ObservationInput,
+  type ObservationsDb,
+} from './observations.service.js';
+
+const base: ObservationInput = {
+  surface: 'public',
+  kind: 'no_key',
+  status: 401,
+  keyId: null,
+  origin: 'https://o.example',
+  referer: '',
+  path: '/public/scuole',
+  ip: '203.0.113.77',
+  userAgent: 'ua',
+};
+const NOW = Date.UTC(2026, 11, 11, 10, 0, 0);
+
+describe('sanitize / withoutQuery', () => {
+  it('ASCII prima, poi troncamento (multibyte → ? per carattere)', () => {
+    expect(sanitize('é'.repeat(300), 255)).toBe('?'.repeat(255));
+    expect(Buffer.byteLength(sanitize('😀'.repeat(300), 200))).toBe(200);
+  });
+  it('controlli e DEL → ?', () => expect(sanitize('a\nb\tc\x7f', 10)).toBe('a?b?c?'));
+  it('non stringa → vuoto', () => expect(sanitize(undefined, 10)).toBe(''));
+  it('query e frammento rimossi', () => {
+    expect(withoutQuery('/x?token=SEGRETO')).toBe('/x');
+    expect(withoutQuery('https://a.example/f#frag?x')).toBe('https://a.example/f');
+  });
+});
+
+describe('normalizeObservation', () => {
+  it('IP troncato, path senza query, limiti di colonna, giorno UTC', () => {
+    const r = normalizeObservation(
+      { ...base, ip: '2001:db8:1234:5678::1', path: '/private/x?token=SEGRETO', referer: 'https://r.example/p?q=1', userAgent: 'u'.repeat(500), origin: 'o'.repeat(500) },
+      NOW,
+    );
+    expect(r).toMatchObject({ ipTrunc: '2001:db8:1234::/48', path: '/private/x', referer: 'https://r.example/p', day: '2026-12-11' });
+    expect(r.userAgent).toHaveLength(200);
+    expect(r.origin).toHaveLength(255);
+    expect(JSON.stringify(r)).not.toContain('SEGRETO');
+  });
+  it('IPv4 → /24', () => expect(normalizeObservation(base, NOW).ipTrunc).toBe('203.0.113.0/24'));
+  it('IP non valido → vuoto, mai il testo originale', () => expect(normalizeObservation({ ...base, ip: 'not-an-ip' }, NOW).ipTrunc).toBe(''));
+  it('path lungo troncato a 200', () => expect(normalizeObservation({ ...base, path: '/' + 'a'.repeat(400) }, NOW).path).toHaveLength(200));
+});
+
+function fakeDb(): ObservationsDb & { calls: { sql: string; params?: unknown[] }[] } {
+  const calls: { sql: string; params?: unknown[] }[] = [];
+  const m = {
+    query: vi.fn(async (sql: string, params?: unknown[]) => {
+      calls.push({ sql, params });
+      if (sql.includes('count(*)')) return [{ n: 0 }];
+      return [];
+    }),
+  };
+  return { calls, query: m.query, transaction: (run) => run(m) };
+}
+
+describe('ObservationsService (buffer)', () => {
+  it('stessa combinazione aggregata in una riga con contatore', async () => {
+    const db = fakeDb();
+    const svc = new ObservationsService(db, () => NOW);
+    for (let i = 0; i < 3; i++) svc.record(base);
+    await svc.flush();
+    const upsert = db.calls.find((c) => c.sql.includes('insert into access_observations'));
+    expect(upsert?.params?.[10]).toEqual([3]);
+  });
+
+  it('buffer limitato: oltre il tetto le nuove combinazioni vanno in "(altro)"', async () => {
+    const db = fakeDb();
+    const svc = new ObservationsService(db, () => NOW);
+    for (let i = 0; i < DAILY_ROW_CAP + 100; i++) svc.record({ ...base, origin: `https://o${i}.example` });
+    await svc.flush();
+    const upsert = db.calls.find((c) => c.sql.includes('insert into access_observations'));
+    const origins = upsert?.params?.[5] as string[];
+    expect(origins).toHaveLength(DAILY_ROW_CAP + 1);
+    expect(origins).toContain('(altro)');
+  });
+
+  it('flush fallito: voci rimesse nel buffer e riscritte al flush successivo', async () => {
+    const db = fakeDb();
+    let fail = true;
+    const tx = db.transaction;
+    db.transaction = (run) => (fail ? Promise.reject(new Error('db giu')) : tx(run));
+    const svc = new ObservationsService(db, () => NOW);
+    svc.record(base);
+    await svc.flush();
+    fail = false;
+    await svc.flush();
+    expect(db.calls.some((c) => c.sql.includes('insert into access_observations'))).toBe(true);
+  });
+
+  it('recordRejection legge solo header e path, mai X-Api-Key', async () => {
+    const db = fakeDb();
+    const svc = new ObservationsService(db, () => NOW);
+    const req = {
+      headers: { origin: 'https://o.example', referer: 'https://o.example/f?t=1', 'user-agent': 'UA', 'x-api-key': 'vpa1p.SEGRETO' },
+      originalUrl: '/public/scuole?token=SEGRETO',
+      clientIp: '198.51.100.9',
+    } as unknown as Request;
+    svc.recordRejection(req, 401, 'no_key', 'public');
+    await svc.flush();
+    const upsert = db.calls.find((c) => c.sql.includes('insert into access_observations'));
+    expect(JSON.stringify(upsert?.params)).not.toContain('SEGRETO');
+    expect(upsert?.params?.[7]).toEqual(['/public/scuole']);
+    expect(upsert?.params?.[8]).toEqual(['198.51.100.0/24']);
+  });
+
+  it('record non lancia mai', () => {
+    const svc = new ObservationsService(fakeDb(), () => {
+      throw new Error('x');
+    });
+    expect(() => svc.record(base)).not.toThrow();
+  });
+});
