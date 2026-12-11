@@ -1,0 +1,31 @@
+# SVILUPPO: attivato da COMPOSE_FILE=docker-compose.yml;docker-compose.override.yml
+# in .env. Bind mount per hot-reload, build da Dockerfile.dev, porte DB esposte.
+
+services:
+
+  postgres:
+    ports:
+      - "5432:5432"
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  backend:
+    image: varcopa/backend:dev
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile.dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      TEST_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - ./apps/backend/src:/app/apps/backend/src:delegated
+    networks:
+      - varcopa-net
