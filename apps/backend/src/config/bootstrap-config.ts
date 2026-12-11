@@ -1,4 +1,5 @@
 import { BlockList, isIP } from 'node:net';
+import { KID_PATTERN } from '../crypto/key-id.js';
 
 export type Role = 'public' | 'private' | 'admin';
 
@@ -97,6 +98,9 @@ function parseEncryption(env: NodeJS.ProcessEnv): BootstrapConfig['encryption'] 
     const idx = entry.indexOf(':');
     if (idx <= 0) fail(`APP_ENCRYPTION_KEYS: voce non valida (atteso kid:base64)`);
     const kid = entry.slice(0, idx).trim();
+    if (!KID_PATTERN.test(kid)) {
+      fail(`APP_ENCRYPTION_KEYS: kid "${kid}" non valido (ammessi A-Z a-z 0-9 . _ -, max 64)`);
+    }
     if (keys.has(kid)) fail(`APP_ENCRYPTION_KEYS: kid duplicato "${kid}"`);
     const key = decodeBase64('APP_ENCRYPTION_KEYS', entry.slice(idx + 1));
     if (key.length !== KEY_BYTES) {

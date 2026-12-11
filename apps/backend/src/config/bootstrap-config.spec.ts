@@ -70,7 +70,9 @@ describe('loadBootstrapConfig', () => {
   it('CIDR IPv6 con prefisso > 128 -> errore', () => bad({ PRIVATE_ALLOWED_CIDRS: 'fd00::/129' }, /PRIVATE_ALLOWED_CIDRS.*\/129/));
   it('IP senza prefisso -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.1' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.1/));
   it('base64 non valido -> errore', () => bad({ ADMIN_SESSION_KEY: '!!!not base64!!!' }, /ADMIN_SESSION_KEY.*base64/));
-  it('kid duplicato -> errore', () => bad({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k1:${b64(32)}` }, /duplicato.*k1/));
+  it('kid con caratteri non ammessi -> errore', () =>
+    bad({ APP_ENCRYPTION_KEYS: `k|1:${b64(32)}`, APP_ENCRYPTION_ACTIVE_KID: 'k|1' }, /APP_ENCRYPTION_KEYS.*kid/));
+  it('kid duplicato -> errore',() => bad({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k1:${b64(32)}` }, /duplicato.*k1/));
   it('LDAP_GROUP_ROLES malformato -> errore', () => bad({ LDAP_GROUP_ROLES: 'CN=x,DC=y=superuser' }, /LDAP_GROUP_ROLES/));
   it('ADMIN_ORIGIN con path -> errore', () => bad({ ADMIN_ORIGIN: 'https://admin.intranet/panel' }, /ADMIN_ORIGIN/));
   it('variabile obbligatoria mancante -> errore', () => bad({ DATABASE_URL: undefined }, /DATABASE_URL/));

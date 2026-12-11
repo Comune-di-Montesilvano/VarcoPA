@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { KID_PATTERN } from './key-id.js';
 
 /** Dove vive il segreto: legato al ciphertext tramite AAD (spec §5.4.1). */
 export interface SecretContext {
@@ -25,7 +26,6 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const HKDF_SALT = 'varcopa';
 const HKDF_INFO = 'secret-box:v1';
-const KID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const B64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
 
 /** Base64url senza padding, rifiutando caratteri estranei e codifiche non canoniche. */
@@ -121,7 +121,7 @@ export class SecretBox {
     }
   }
 
-  /** true se il valore e' cifrato con un kid diverso da quello attivo (re-cifratura batch). */
+  /** true se il kid del valore differisce da quello attivo; lancia DecryptError se il valore e' malformato. */
   needsRotation(value: string): boolean {
     return parse(value).kid !== this.#activeKid;
   }
