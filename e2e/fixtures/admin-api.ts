@@ -1,5 +1,5 @@
 import { expect, request, type APIRequestContext, type APIResponse } from '@playwright/test';
-import { ADMIN_URL, MIUR_MOCK, passwordOf, type E2eUser } from './env';
+import { ADMIN_URL, API_URL, MIUR_MOCK, passwordOf, type E2eUser } from './env';
 
 export interface PublicKeyRecord {
   id: string;
@@ -53,8 +53,20 @@ export class AdminApi {
     await this.ctx.dispose();
   }
 
+  /**
+   * Imposta la modalita' di accesso e attende che il listener pubblico la applichi
+   * (cache riletta su access:changed): una richiesta senza chiave riceve 200 in
+   * osservazione, 401 in obbligatoria.
+   */
   async setMode(mode: 'observe' | 'enforce'): Promise<void> {
     await ok(await this.ctx.put('access/mode', { data: { mode } }), `modalita' ${mode}`);
+    const expected = mode === 'observe' ? 200 : 401;
+    await expect
+      .poll(async () => (await this.ctx.get(`${API_URL}/public/scuole?limit=1`)).status(), {
+        message: `modalita' ${mode} non applicata dal listener pubblico`,
+        intervals: [250, 500, 1_000],
+      })
+      .toBe(expected);
   }
 
   async createKey(name: string, origins: string[], allowServer: boolean): Promise<{ record: PublicKeyRecord; token: string }> {

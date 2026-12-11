@@ -60,10 +60,10 @@ modalità osservazione, import del file completo (dataset attivo per tutti i tes
 | Spec | Cosa verifica |
 |------|---------------|
 | `admin-import` | login LDAP da UI, fonte → mock, «Importa ora» → Riuscito, cruscotto senza «Nessun dato attivo»; file ridotto → «In attesa di conferma» (pubblico invariato) → conferma (pubblico 12 righe) → ripristino (24); il viewer non vede azioni di modifica |
-| `admin-keys` | chiave creata da UI, token dal dialogo, `GET /public/scuole` con `X-Api-Key` e `Origin` ammessa → 200 + CORS; passaggio a obbligatoria con conferma, revoca da UI → 401 |
+| `admin-keys` | chiave creata da UI, token dal dialogo; in obbligatoria `GET /public/scuole` con `X-Api-Key` e `Origin` ammessa → 200 + CORS, segreto alterato → 401; passaggio a obbligatoria con conferma, revoca da UI → 401 |
 | `public-scuole` | pagina del sito con fetch alla form.io (header `X-Api-Key`): preflight vero (CDP) e GET riusciti, nessun errore CORS in console; origine non ammessa in obbligatoria → fetch bloccata dal browser, 403 fuori dal browser; parametri extra di form.io accettati |
 | `legacy-sensor` | `/scuole.php` → 410 senza dati, chiamata registrata in «Client legacy» con l'origine e il contatore; «Censisci» aggiunge l'origine a una chiave esistente |
-| `rejections` | 404, 400 (path non canonico), 405, chiave mancante → righe in «Accessi non autorizzati» |
+| `rejections` | 404, 400 (path non canonico), 405, chiave mancante (in osservazione: 200) → righe in «Accessi non autorizzati», ognuna con l'origine unica della richiesta del test; `e2e-nogroup` (password valida, nessun gruppo mappato) → login 401 registrato come «Login fallito» |
 | `surface-isolation` | `/api/admin/*` mai serviti dal listener pubblico (via proxy e diretto `backend:8080`); il nginx della console non inoltra `/api/` diversi da `/api/admin/` |
 
 Regole: ogni test prepara lo stato che gli serve (chiavi con nome unico, modalità impostata e

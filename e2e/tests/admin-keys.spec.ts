@@ -21,13 +21,28 @@ async function createKeyFromUi(page: Page, name: string, origin: string): Promis
 }
 
 test('crea chiave, il token funziona sull’API pubblica dall’origine ammessa', async ({ page, request }) => {
-  await loginAs(page, 'e2e-admin');
-  const token = await createKeyFromUi(page, uniq('sito'), SITE);
+  const admin = await AdminApi.login();
+  try {
+    await loginAs(page, 'e2e-admin');
+    const token = await createKeyFromUi(page, uniq('sito'), SITE);
+    // Obbligatoria: solo una chiave valida passa (in osservazione passerebbe qualunque token).
+    await admin.setMode('enforce');
+    const get = (key: string) => request.get(`${API_URL}/public/scuole`, { headers: { 'X-Api-Key': key, Origin: SITE } });
 
-  const res = await request.get(`${API_URL}/public/scuole`, { headers: { 'X-Api-Key': token, Origin: SITE } });
-  expect(res.status()).toBe(200);
-  expect(res.headers()['access-control-allow-origin']).toBe(SITE);
-  expect(((await res.json()) as unknown[]).length).toBeGreaterThan(0);
+    const res = await get(token);
+    expect(res.status()).toBe(200);
+    expect(res.headers()['access-control-allow-origin']).toBe(SITE);
+    expect(((await res.json()) as unknown[]).length).toBeGreaterThan(0);
+
+    // Controllo negativo: id della chiave giusto, primo carattere del segreto cambiato
+    // (formato ancora valido: e' il segreto a essere rifiutato).
+    const dot = token.lastIndexOf('.') + 1;
+    const corrupted = `${token.slice(0, dot)}${token[dot] === 'A' ? 'B' : 'A'}${token.slice(dot + 1)}`;
+    expect((await get(corrupted)).status()).toBe(401);
+  } finally {
+    await admin.setMode('observe');
+    await admin.dispose();
+  }
 });
 
 test('revoca chiave → 401 in modalità obbligatoria', async ({ page, request }) => {

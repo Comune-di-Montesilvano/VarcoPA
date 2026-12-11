@@ -36,8 +36,17 @@ rand_hex() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 
 COMPOSE=(docker compose -f docker-compose.yml -f e2e/docker-compose.e2e.yml -p "$PROJECT" --env-file "$ENV_FILE")
 
+# Smontaggio del solo progetto varcopa-e2e per etichetta, senza file compose ne' env
+# file (anche se lo stato di un run precedente e' andato perso): da una cartella vuota,
+# cosi' compose non legge il .env di root ne' COMPOSE_FILE.
+EMPTY_DIR="$(mktemp -d)"
+down_project() {
+  (cd "$EMPTY_DIR" && docker compose -p "$PROJECT" down -v --remove-orphans >/dev/null 2>&1) || true
+}
+
 cleanup() {
   local rc=$?
+  trap - EXIT INT TERM
   if docker inspect "$PW_CONTAINER" >/dev/null 2>&1; then
     rm -rf e2e/playwright-report e2e/test-results
     docker cp "$PW_CONTAINER:/work/e2e/playwright-report" e2e/playwright-report >/dev/null 2>&1 || true
@@ -49,17 +58,16 @@ cleanup() {
     "${COMPOSE[@]}" logs --no-color --tail 80 >&2 2>/dev/null || true
   fi
   if [ "${E2E_KEEP_STACK:-0}" != "1" ]; then
-    [ -f "$ENV_FILE" ] && "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    down_project
     rm -rf "$STATE"
   fi
+  rm -rf "$EMPTY_DIR"
   exit "$rc"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
 
 # Run precedente rimasto su (E2E_KEEP_STACK=1 o interrotto): smontato prima di rigenerare i segreti.
-if [ -f "$ENV_FILE" ]; then
-  "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-fi
+down_project
 docker rm -f "$PW_CONTAINER" >/dev/null 2>&1 || true
 rm -rf "$STATE"
 mkdir -p "$STATE/ca-private" "$STATE/tls/ca" "$STATE/tls/edge" "$STATE/tls/miur" "$STATE/tls/ldap"
@@ -106,6 +114,8 @@ EDGE_SPKI="$(openssl x509 -in "$STATE/tls/edge/edge.pem" -pubkey -noout | openss
 # --- Segreti random ------------------------------------------------------------
 E2E_ADMIN_PASSWORD="$(rand_hex 16)"
 E2E_VIEWER_PASSWORD="$(rand_hex 16)"
+# TRUSTED_PROXY_CIDRS: edge (.10.10, proxy esterno del listener pubblico) e frontend-admin
+# (.10.11, peer del listener admin: il suo nginx aggiunge l'IP dell'edge a XFF), come in produzione.
 cat > "$ENV_FILE" <<EOF
 IMAGE_TAG=$IMAGE_TAG
 E2E_NET=$NET
