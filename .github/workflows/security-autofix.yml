@@ -1,0 +1,351 @@
+name: Autofix sicurezza
+# Correzioni autonome delle vulnerabilita' HIGH/CRITICAL con versione corretta su main
+# (design in ComunicaPA: docs/superpowers/specs/2026-11-02-security-autofix-design.md; script
+# e config in scripts/security, autofix.config.json = workspace pnpm alla radice, niente pip).
+# Rete di sicurezza per quando Dependabot non apre l'alert o il cooldown di 7 giorni blocca
+# la PR raggruppata:
+#  - versione corretta piu' bassa, pubblicata da almeno 48h, provenienza verificata (firma
+#    registry npm / attestazione SLSA dallo stesso repository delle precedenti);
+#  - npm diretta → bump; transitiva → override sulla sola versione vulnerabile; immagine
+#    base → digest piu' recente dello stesso tag;
+#  - una PR unica col token della GitHub App, auto-merge dopo i test della merge queue; se
+#    fallisce, al giro dopo una PR per pacchetto, e le correzioni fallite restano escluse;
+#  - tre issue di stato (in attesa / non correggibili / fallite), chiuse quando si svuotano.
+# Il merge su main e' una causa reale per il rebuild di latest (release.yml, 04:30 UTC).
+on:
+  schedule:
+    # Dopo il giro Dependabot (01:00 Europe/Rome), prima del rebuild di latest (04:30 UTC).
+    - cron: "30 2 * * *"
+  # Sicurezza fallita su main (push o giro giornaliero): advisory nuovi da correggere subito.
+  workflow_run:
+    workflows: [Sicurezza]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "pkg@versione (o image:tag) da applicare subito: salta solo le 48h, mai la provenienza"
+        type: string
+        default: ""
+      dry_run:
+        description: "Solo analisi: riepilogo nel log, nessuna PR e nessuna issue"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-autofix
+  cancel-in-progress: false
+
+jobs:
+  autofix:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       contains(fromJSON('["push","schedule"]'), github.event.workflow_run.event))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+      # Elenco PR autofix e stato dei check (anche in dry-run, senza token della App).
+      pull-requests: read
+      checks: read
+      statuses: read
+    env:
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      FORCE: ${{ inputs.force }}
+      REPO: ${{ github.repository }}
+      W: .cache/autofix
+      TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
+    steps:
+      # Traffico in uscita registrato (audit, non bloccato): host contattati nel log del
+      # post-step e nella pagina insights StepSecurity della run.
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      # Versione dal campo packageManager di package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+
+      - name: Token GitHub App
+        id: app
+        if: env.DRY_RUN != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          # Solo commit sui branch security-autofix/* e PR (creazione, auto-merge, chiusura).
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Stato di main: pnpm audit (npm) e Trivy delle `latest` pubblicate (pacchetti OS e
+      # runtime dentro le immagini base). Il DB di Trivy si scarica qui.
+      - name: Scansioni
+        run: |
+          set -euo pipefail
+          mkdir -p "$W"
+          pnpm audit --prod --json > "$W/audit.json" || true
+          trivy image --download-db-only --quiet
+          : > "$W/images.args"
+          for app in backend frontend-admin; do
+            ref="ghcr.io/comune-di-montesilvano/varcopa-$app:latest"
+            if docker pull --quiet "$ref" >/dev/null 2>&1; then
+              trivy image --quiet --skip-db-update --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+                --ignorefile .trivyignore.yaml --format json --output "$W/img-$app.json" "$ref"
+              echo "--trivy-image=$app=$W/img-$app.json" >> "$W/images.args"
+            else
+              echo "::warning::$ref non disponibile: immagine base di $app non controllata"
+            fi
+          done
+
+      # PR autofix con check verdi ma fuori dalla merge queue (auto-merge attivo che non le
+      # accoda: UtenzePA #535 chiusa come fallita dopo FAILED_AFTER_HOURS con i test verdi) → rimesse in
+      # coda, al massimo una volta dopo un'uscita per check falliti (queueActions). Quelle in
+      # coda non scadono nel passo dopo. In dry-run solo il log.
+      - name: Rimessa in coda delle PR verdi
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$W"
+          gh api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100) {
+                  nodes {
+                    number headRefName mergeStateStatus
+                    mergeQueueEntry { state }
+                    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+                    timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], first: 20) {
+                      nodes { ... on RemovedFromMergeQueueEvent { reason } }
+                    }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequests.nodes' > "$W/queue-prs.json"
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { queueActions } from "./scripts/security/autofix.mjs";
+            const W = process.env.W;
+            const r = queueActions(JSON.parse(readFileSync(`${W}/queue-prs.json`, "utf8")));
+            writeFileSync(`${W}/queue-actions.json`, JSON.stringify(r));
+            console.log(`in coda: ${r.queued.join(", ") || "nessuna"}; da rimettere: ${r.requeue.join(", ") || "nessuna"}`);
+          '
+          queued=$(jq -c '.queued' "$W/queue-actions.json")
+          for n in $(jq -r '.requeue[]' "$W/queue-actions.json"); do
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry-run: #$n da rimettere in coda"
+            elif gh pr merge "$n" -R "$REPO"; then
+              queued=$(jq -c --argjson n "$n" '. + [$n]' <<< "$queued")
+            else
+              echo "::warning::#$n non rimessa in coda"
+            fi
+          done
+          echo "$queued" > "$W/queued.json"
+
+      # Esclusioni (correzioni fallite) dalla issue "fallita"; PR autofix aperte → modalita'.
+      - name: Stato e modalita'
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          failed_issue=$(gh issue list -R "$REPO" --state open --search 'in:title "Autofix sicurezza: correzione fallita"' \
+            --json number,body --jq '.[0] // {}')
+          echo "$failed_issue" > "$W/failed-issue.json"
+          gh pr list -R "$REPO" --state open --limit 100 \
+            --json number,headRefName,createdAt,body,statusCheckRollup \
+            --jq '[.[] | select(.headRefName | startswith("security-autofix/"))]' > "$W/prs.json"
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { nextMode, prFixMarkers } from "./scripts/security/autofix.mjs";
+            import { parseIssueState } from "./scripts/security/issues.mjs";
+            const W = process.env.W;
+            const issue = JSON.parse(readFileSync(`${W}/failed-issue.json`, "utf8"));
+            const queued = JSON.parse(readFileSync(`${W}/queued.json`, "utf8"));
+            const state = parseIssueState(issue.body);
+            const prs = JSON.parse(readFileSync(`${W}/prs.json`, "utf8")).map((p) => ({
+              number: p.number,
+              mode: p.headRefName.startsWith("security-autofix/split-") ? "split" : "single",
+              pkg: prFixMarkers(p.body),
+              createdAt: new Date(p.createdAt),
+              failedChecks: (p.statusCheckRollup ?? []).some((c) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED"].includes(c.conclusion ?? c.state)),
+              queued: queued.includes(p.number),
+            }));
+            const r = nextMode({ openPrs: prs, now: new Date() });
+            // Le PR per pacchetto fallite escono dai giri successivi; la single fallita no (si divide).
+            for (const pr of r.failed) if (pr.mode === "split") state.excluded.push(...pr.pkg);
+            state.excluded = [...new Set(state.excluded)];
+            writeFileSync(`${W}/state.json`, JSON.stringify(state));
+            writeFileSync(`${W}/failed-prs.json`, JSON.stringify(r.failed));
+            writeFileSync(`${W}/replace.json`, JSON.stringify(r.replace ?? null));
+            writeFileSync(process.env.GITHUB_OUTPUT, `mode=${r.mode}\nfailed=${r.failed.map((p) => p.number).join(" ")}\nreplace=${r.replace?.number ?? ""}\n`, { flag: "a" });
+            console.log(`modalita: ${r.mode}, PR fallite: ${r.failed.map((p) => p.number).join(", ") || "nessuna"}`);
+          '
+
+      - name: Chiusura PR autofix fallite
+        if: env.DRY_RUN != 'true' && steps.mode.outputs.failed != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FAILED: ${{ steps.mode.outputs.failed }}
+        run: |
+          for n in $FAILED; do
+            gh pr close "$n" -R "$REPO" --delete-branch \
+              --comment "Non mergiata dopo i test: chiusa da \`security-autofix.yml\` (vedi issue \"Autofix sicurezza: correzione fallita\")."
+          done
+
+      - name: Analisi e correzioni
+        id: fix
+        if: steps.mode.outputs.mode != 'wait'
+        run: |
+          set -euo pipefail
+          mapfile -t images < "$W/images.args"
+          args=(--pnpm "$W/audit.json" "${images[@]}" --state "$W/state.json" --out "$W/summary.json")
+          [ -n "$FORCE" ] && args+=(--force "$FORCE")
+          # La modalita' split parte sempre da un'analisi senza modifiche: le PR si fanno dopo, una per pacchetto.
+          if [ "$DRY_RUN" = "true" ] || [ "${{ steps.mode.outputs.mode }}" = "split" ]; then args+=(--dry-run); fi
+          node scripts/security/autofix.mjs "${args[@]}"
+          MODE="${{ steps.mode.outputs.mode }}" node --input-type=module -e '
+            import { readFileSync, appendFileSync } from "node:fs";
+            import { shouldSplit } from "./scripts/security/autofix.mjs";
+            const s = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            console.log(JSON.stringify({ fixed: s.fixed.map((f) => `${f.pkg} ${f.from} -> ${f.version}`), pending: s.pending.map((f) => f.pkg),
+              unfixable: s.unfixable.map((f) => `${f.pkg}: ${f.reason}`), verification: s.verification }, null, 1));
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, s.prBody + "\n");
+            const split = shouldSplit({ mode: process.env.MODE, fixed: s.fixed.length, verification: s.verification });
+            appendFileSync(process.env.GITHUB_OUTPUT, `fixed=${s.fixed.length}\nverification=${s.verification}\nsplit=${split}\n`);
+          ' "$PWD/$W/summary.json"
+
+      - name: PR unica
+        if: >-
+          env.DRY_RUN != 'true' && contains(fromJSON('["single","update"]'), steps.mode.outputs.mode) &&
+          steps.fix.outputs.fixed != '0' && steps.fix.outputs.split != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPLACE: ${{ steps.mode.outputs.replace }}
+        run: |
+          set -euo pipefail
+          # PR unica gia' aperta (modalita' update): sostituita solo se le correzioni sono cambiate.
+          same=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { sameFixes } from "./scripts/security/autofix.mjs";
+            const r = JSON.parse(readFileSync(process.argv[1], "utf8")), s = JSON.parse(readFileSync(process.argv[2], "utf8"));
+            console.log(r && sameFixes(r.pkg, s.fixed) ? "yes" : "no");
+          ' "$W/replace.json" "$W/summary.json")
+          if [ "$same" = "yes" ]; then echo "PR #$REPLACE gia' aggiornata: niente da fare" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          date=$(date -u +%F)
+          branch="security-autofix/$date-$GITHUB_RUN_NUMBER"
+          markers=$(node -e 'const s=require(process.argv[1]); console.log(s.fixed.map((f)=>`<!-- autofix-fix ${f.pkg}@${f.version} -->`).join("\n"))' "$PWD/$W/summary.json")
+          body=$(node -e 'console.log(require(process.argv[1]).prBody)' "$PWD/$W/summary.json")
+          node scripts/security/gh-commit.mjs --repo "$REPO" --branch "$branch" --base "$(git rev-parse HEAD)" \
+            --message "fix(deps): correzioni di sicurezza $date"
+          url=$(gh pr create -R "$REPO" --base main --head "$branch" \
+            --title "fix(deps): correzioni di sicurezza $date" --body "$body"$'\n\n'"$markers")
+          gh pr merge --auto "$url"
+          echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$REPLACE" ]; then
+            gh pr close "$REPLACE" -R "$REPO" --delete-branch --comment "Sostituita da $url (nuove correzioni di sicurezza): chiusa da \`security-autofix.yml\`."
+          fi
+
+      # Una PR per pacchetto, ognuna rifatta da main pulito con --only: in modalita' split o
+      # quando la verifica locale della PR unica e' fallita. Solo i pacchetti la cui verifica
+      # singola fallisce finiscono in split-results come "failed" (poi esclusi).
+      - name: PR per pacchetto
+        if: env.DRY_RUN != 'true' && steps.fix.outputs.split == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPLACE: ${{ steps.mode.outputs.replace }}
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse HEAD)
+          mapfile -t images < "$W/images.args"
+          node -e 'for (const f of require(process.argv[1]).fixed) console.log(`${f.pkg} ${f.version}`)' "$PWD/$W/summary.json" > "$W/split.txt"
+          while read -r -u 3 pkg ver; do
+            git checkout -q -- . && git clean -qfd -e .cache
+            node scripts/security/autofix.mjs --pnpm "$W/audit.json" "${images[@]}" \
+              --state "$W/state.json" --only "$pkg" --out "$W/one.json" ${FORCE:+--force "$FORCE"}
+            ok=$(node -e 'const s=require(process.argv[1]); console.log(s.fixed.length > 0 && s.verification !== "failed" ? "yes" : "no")' "$PWD/$W/one.json")
+            if [ "$ok" != "yes" ]; then
+              echo "::warning::$pkg: correzione non verificata, nessuna PR"
+              echo "$pkg $ver failed" >> "$W/split-results.txt"
+              continue
+            fi
+            echo "$pkg $ver ok" >> "$W/split-results.txt"
+            slug=$(printf '%s' "$pkg" | tr -c 'A-Za-z0-9._-' '-')
+            branch="security-autofix/split-$slug"
+            node scripts/security/gh-commit.mjs --repo "$REPO" --branch "$branch" --base "$base" \
+              --message "fix(deps): correzione di sicurezza $pkg $ver"
+            body=$(node -e 'console.log(require(process.argv[1]).prBody)' "$PWD/$W/one.json")
+            url=$(gh pr create -R "$REPO" --base main --head "$branch" \
+              --title "fix(deps): correzione di sicurezza $pkg $ver" --body "$body"$'\n\n'"<!-- autofix-fix $pkg@$ver -->")
+            gh pr merge --auto "$url"
+            echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
+          done 3< "$W/split.txt"
+          if [ -n "$REPLACE" ]; then
+            gh pr close "$REPLACE" -R "$REPO" --delete-branch --comment "Sostituita da PR per pacchetto (verifica della PR unica fallita): chiusa da \`security-autofix.yml\`."
+          fi
+
+      # Issue di stato: create/aggiornate se c'e' qualcosa, chiuse se vuote. In modalita' wait
+      # si aggiorna solo la issue "fallita" (le altre restano quelle dell'ultimo giro).
+      - name: Issue di stato
+        if: always() && env.DRY_RUN != 'true' && steps.app.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync, existsSync } from "node:fs";
+            import { renderIssue } from "./scripts/security/issues.mjs";
+            import { splitExclusions } from "./scripts/security/autofix.mjs";
+            const W = process.env.W, run = process.env.RUN_URL;
+            const s = existsSync(`${W}/summary.json`) ? JSON.parse(readFileSync(`${W}/summary.json`, "utf8")) : null;
+            const state = JSON.parse(readFileSync(`${W}/state.json`, "utf8"));
+            const failedPrs = JSON.parse(readFileSync(`${W}/failed-prs.json`, "utf8"));
+            const failedItems = failedPrs.flatMap((p) => p.mode === "split"
+              ? p.pkg.map((k) => ({ pkg: k.slice(0, k.lastIndexOf("@")), version: k.slice(k.lastIndexOf("@") + 1), pr: `#${p.number}` }))
+              : [{ pkg: `(PR unica: ${p.pkg.join(", ") || "-"})`, version: "", pr: `#${p.number}` }]);
+            const splitFile = `${W}/split-results.txt`;
+            for (const e of splitExclusions(existsSync(splitFile) ? readFileSync(splitFile, "utf8") : "")) {
+              const at = e.lastIndexOf("@");
+              failedItems.push({ pkg: e.slice(0, at), version: e.slice(at + 1), pr: run });
+              state.excluded.push(e);
+            }
+            state.excluded = [...new Set(state.excluded)];
+            const out = {};
+            if (s) {
+              out.pending = s.pending.length ? renderIssue("pending", s.pending) : null;
+              out.unfixable = s.unfixable.length ? renderIssue("unfixable", s.unfixable) : null;
+            }
+            out.failed = state.excluded.length ? renderIssue("failed", failedItems, state) : null;
+            writeFileSync(`${W}/issues.json`, JSON.stringify(out));
+          '
+          for kind in pending unfixable failed; do
+            data=$(jq -c --arg k "$kind" 'if has($k) then .[$k] else "skip" end' "$W/issues.json")
+            [ "$data" = '"skip"' ] && continue
+            case $kind in
+              pending) title="Autofix sicurezza: correzioni in attesa" ;;
+              unfixable) title="Autofix sicurezza: vulnerabilità non correggibili" ;;
+              failed) title="Autofix sicurezza: correzione fallita" ;;
+            esac
+            existing=$(gh issue list -R "$REPO" --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+            if [ "$data" = "null" ]; then
+              [ -n "$existing" ] && gh issue close "$existing" -R "$REPO" --comment "Niente da segnalare: chiusa da \`security-autofix.yml\`."
+              continue
+            fi
+            body=$(jq -r '.body' <<<"$data")
+            if [ -n "$existing" ]; then gh issue edit "$existing" -R "$REPO" --body "$body"
+            else gh issue create -R "$REPO" --title "$title" --body "$body"; fi
+          done

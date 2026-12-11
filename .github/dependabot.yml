@@ -1,0 +1,103 @@
+version: 2
+# Ogni ecosistema: minor+patch raggruppate in una sola PR, mergiata in automatico
+# (vedi dependabot-automerge.yml); le major restano PR singole, aperte come promemoria
+# per l'upgrade manuale.
+# Controllo giornaliero con cooldown di 7 giorni: una versione appena pubblicata, anche
+# compromessa (es. pacchetto npm dirottato e ritirato dopo qualche giorno), non entra in
+# automatico. Major a 14 giorni solo per npm: docker, docker-compose e github-actions non
+# supportano semver-major-days (le loro major restano comunque manuali). Il cooldown non si
+# applica ai Dependabot security updates (attivi sul repo): le correzioni di advisory
+# arrivano subito. Se Dependabot non apre l'alert le corregge security-autofix.yml, con
+# versione pubblicata da almeno 48h e provenienza verificata. Giro alle 01:00 cosi'
+# l'auto-merge finisce prima del rebuild giornaliero di latest (release.yml, 04:30 UTC).
+updates:
+  # Workspace pnpm (apps/* + e2e): un solo entry alla radice, un solo pnpm-lock.yaml.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "01:00"
+      timezone: "Europe/Rome"
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    open-pull-requests-limit: 10
+    # @playwright/test (e2e/package.json) va bumpato a mano INSIEME al tag/digest di PW_IMAGE
+    # in e2e/run.sh (shell, invisibile a Dependabot): lo step "Versione Playwright allineata"
+    # di tests.yml fa fallire la PR se i due sono diversi.
+    ignore:
+      - dependency-name: "@playwright/test"
+    groups:
+      npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  # Dockerfile + Dockerfile.dev delle app e LDAP di prova della suite e2e.
+  - package-ecosystem: "docker"
+    directories:
+      - "/apps/backend"
+      - "/apps/frontend-admin"
+      - "/e2e/fixtures/ldap"
+    schedule:
+      interval: "daily"
+      time: "01:00"
+      timezone: "Europe/Rome"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+
+  # Immagini di terze parti nel compose di produzione (postgres, redis) e nell'overlay e2e
+  # (nginx di prova, stesso digest del runtime di frontend-admin): digest fissato, aggiornato
+  # qui. I service di tests.yml (integration) vanno allineati a mano: lo step "Immagini dei
+  # service allineate" di tests.yml fallisce se differiscono da docker-compose.yml.
+  - package-ecosystem: "docker-compose"
+    directories:
+      - "/"
+      - "/e2e"
+    schedule:
+      interval: "daily"
+      time: "01:00"
+      timezone: "Europe/Rome"
+    cooldown:
+      default-days: 7
+    groups:
+      compose-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    # Le major di postgres richiedono una migrazione dei dati, mai un semplice bump.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+
+  # Workflow GitHub Actions (.github/workflows/*.yml)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "01:00"
+      timezone: "Europe/Rome"
+    cooldown:
+      default-days: 7
+    groups:
+      actions-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
