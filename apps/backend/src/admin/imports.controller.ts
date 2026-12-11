@@ -34,7 +34,7 @@ export class ImportRunsQueryDto {
 export interface ImportRunView {
   id: string;
   trigger: 'cron' | 'manual';
-  status: 'running' | 'succeeded' | 'pending_confirmation' | 'failed';
+  status: 'running' | 'succeeded' | 'pending_confirmation' | 'unchanged' | 'rejected' | 'failed';
   startedAt: Date;
   finishedAt: Date | null;
   rows: number | null;

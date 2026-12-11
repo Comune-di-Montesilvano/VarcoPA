@@ -11,7 +11,7 @@ export interface PublicKeyRecord {
 
 export interface ImportRun {
   id: string;
-  status: 'running' | 'succeeded' | 'pending_confirmation' | 'failed';
+  status: 'running' | 'succeeded' | 'pending_confirmation' | 'unchanged' | 'rejected' | 'failed';
   rows: number | null;
   error: string | null;
   versionId: string | null;

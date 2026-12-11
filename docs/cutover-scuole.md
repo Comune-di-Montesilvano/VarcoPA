@@ -101,9 +101,24 @@ Fino a quando VarcoPA non è stabile il vecchio container resta **fermo ma non r
 - Problema dopo il passo 2 o 3: chiedere al gestore del proxy di riportare `/public` e `/private` alla configurazione precedente; i form già aggiornati vanno riportati al vecchio URL.
 - Problema dopo il passo 4: riavviare il vecchio container (porta 20001, libera perché VarcoPA è su 20003) e chiedere di instradare di nuovo `/scuole.php` e `/api/scuole.php` (e se serve `/public`) verso `20001`.
 - Problema dopo il passo 5 (obbligatoria): «Torna a osservazione» in *Accessi non autorizzati* ripristina subito il servizio ai client senza chiave, senza toccare il proxy.
-- Aggiornamento di VarcoPA difettoso: rimettere in `IMAGE_TAG` il tag precedente e ridistribuire lo stack. Un import difettoso si annulla dalla console (*Import*, rollback alla versione precedente) senza interrompere le letture.
+- Aggiornamento di VarcoPA difettoso: rimettere in `IMAGE_TAG` il tag precedente e ridistribuire lo stack.
+
+### Import difettoso (rollback dei dati)
+
+Un import difettoso si annulla dalla console (*Import*, «Ripristina versione precedente») senza interrompere le letture. Cosa succede dopo:
+
+- Il **contenuto** della versione annullata (impronta sha-256 delle righe normalizzate) viene **rifiutato** per il dataset. Gli import successivi, pianificati o manuali, che scaricano lo stesso file lo scartano con esito «Rifiutato (ripristinato)», senza creare né attivare versioni; la dashboard lo segnala finché la fonte non cambia.
+- La **pianificazione resta attiva**: quando il MIUR corregge il file (contenuto diverso) il nuovo import è normale (soglia del 90%, eventuale conferma). Non serve disabilitare la fonte.
+- Un import con contenuto **identico alla versione attiva** non crea una nuova versione (esito «Invariato»): le versioni conservate per il rollback non vengono consumate dagli import notturni ripetuti.
+- Ripristinare di nuovo una versione il cui contenuto era stato rifiutato ne toglie il rifiuto.
+- Riattivare dalla console un contenuto rifiutato **non è previsto** in questa fase (nessun flusso di conferma). Se serve davvero (il file era corretto), un admin con accesso al DB toglie il rifiuto e poi lancia «Importa ora»:
+
+  ```bash
+  podman exec -it <container postgres> psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -c "delete from dataset_rejected_hashes where dataset = 'scuole'"
+  ```
 
 ## Manutenzione annuale
 
-- **Ogni anno scolastico** il MIUR pubblica il dataset a un **URL nuovo**: aggiornarlo in *Fonti* (l'URL seminato è un'istantanea datata). Finché non si aggiorna, VarcoPA continua a servire l'ultima versione importata e la dashboard segnala il dataset vecchio.
+- **Ogni anno scolastico** il MIUR pubblica il dataset a un **URL nuovo**: aggiornarlo in *Fonti* (l'URL seminato è un'istantanea datata). Finché non si aggiorna, VarcoPA continua a servire l'ultima versione importata e gli import notturni risultano «Invariato» (la dashboard non può sapere che esiste un file più recente: controllare il portale MIUR a inizio anno scolastico).
 - Prima di cambiare l'URL in produzione si può ripetere il confronto del passo 2 solo se anche il legacy è ancora attivo; altrimenti si verifica il numero di righe dell'import (soglia del 90% rispetto alla versione attiva) e lo si conferma da *Import* se resta in attesa.

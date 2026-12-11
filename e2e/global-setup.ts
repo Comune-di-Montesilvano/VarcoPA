@@ -33,7 +33,8 @@ export default async function globalSetup(): Promise<void> {
   try {
     await admin.setMode('observe');
     const run = await admin.importFile('miur-full.json');
-    if (run.status !== 'succeeded') throw new Error(`import iniziale: ${run.status} ${run.error ?? ''}`);
+    // unchanged: stack riusato con il file completo gia' attivo.
+    if (run.status !== 'succeeded' && run.status !== 'unchanged') throw new Error(`import iniziale: ${run.status} ${run.error ?? ''}`);
   } finally {
     await admin.dispose();
   }

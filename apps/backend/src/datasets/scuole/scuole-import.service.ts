@@ -1,13 +1,19 @@
+import { createHash } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { DataSource, QueryRunner } from 'typeorm';
 import { SETTING_DEFAULTS, type AppSettingsService } from '../../settings/app-settings.service.js';
-import { DatasetVersionsService } from '../dataset-versions.service.js';
+import { DatasetVersionsService, REJECTED_ERROR } from '../dataset-versions.service.js';
 import { EgressError, MIUR_FETCH_DEFAULTS, safeFetch, validateSourceUrl, type EgressReason } from '../egress/safe-fetch.js';
 import type { ImportTrigger } from '../import-queue.js';
 import { extractMiurRecords, MiurFormatError, normalizeMiurScuola, type ScuolaRow } from './miur-normalizer.js';
 
+/**
+ * unchanged: contenuto identico alla versione attiva (nessuna nuova versione,
+ * `versionId` e' l'attiva); rejected: contenuto identico a una versione annullata
+ * con un rollback (nessuna versione attivata).
+ */
 export type ImportOutcome = {
-  status: 'succeeded' | 'pending_confirmation' | 'failed';
+  status: 'succeeded' | 'pending_confirmation' | 'unchanged' | 'rejected' | 'failed';
   runId: string;
   versionId: string | null;
   rows: number;
@@ -185,16 +191,39 @@ export class ScuoleImportService {
 
       const rows = parse(await fetch(source.url));
       if (rows.length === 0) throw new ImportFailure('empty', 'nessuna riga valida nel dataset');
+      const hash = contentHash(rows);
+
+      // Contenuto gia' noto: nessuna nuova versione (niente rotazione delle versioni utili
+      // al rollback, nessuna riattivazione di un contenuto annullato).
+      const known = await this.versions.classifyContent(DATASET, hash);
+      if (known.outcome !== 'new') {
+        const status = known.outcome;
+        if (status === 'unchanged') await this.versions.supersedePending(DATASET);
+        await qr.query(
+          `update import_runs set status = $2, finished_at = now(), rows = $3, version_id = $4, error = $5 where id = $1`,
+          [runId, status, rows.length, known.activeVersionId, status === 'rejected' ? REJECTED_ERROR : null],
+        );
+        return { status, runId, versionId: known.activeVersionId, rows: rows.length };
+      }
 
       // La versione nasce solo dopo download e parsing riusciti.
       const [version] = (await qr.query(
-        `insert into dataset_versions (dataset, status, source_url) values ($1, 'staging', $2) returning id`,
-        [DATASET, source.url],
+        `insert into dataset_versions (dataset, status, source_url, content_hash) values ($1, 'staging', $2, $3) returning id`,
+        [DATASET, source.url, hash],
       )) as [{ id: string }];
       versionId = version.id;
       await this.insertRows(qr, versionId, rows);
 
       const status = await this.versions.activateOrPend(DATASET, versionId, rows.length, Number(source.min_ratio));
+      if (status === 'rejected') {
+        // Rollback concorrente: activateOrPend ha gia' messo la versione in failed, senza righe.
+        await qr.query(
+          `update import_runs set status = 'rejected', finished_at = now(), rows = $2, version_id = $3, error = $4 where id = $1`,
+          [runId, rows.length, versionId, REJECTED_ERROR],
+        );
+        await this.prune();
+        return { status, runId, versionId, rows: rows.length };
+      }
       await qr.query(
         `update import_runs set status = $2, finished_at = now(), rows = $3, version_id = $4 where id = $1`,
         [runId, status, rows.length, versionId],
@@ -278,6 +307,18 @@ export class ScuoleImportService {
       this.logger.warn(`pulizia versioni scuole fallita: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+}
+
+/**
+ * sha-256 delle righe normalizzate in ordine deterministico (codice_scuola,
+ * colonne nell'ordine di COLUMNS): lo stesso contenuto da' lo stesso hash
+ * indipendentemente dall'ordine dei record o dalla formattazione del JSON.
+ */
+export function contentHash(rows: readonly ScuolaRow[]): string {
+  const sorted = [...rows].sort((a, b) => (a.codice_scuola < b.codice_scuola ? -1 : a.codice_scuola > b.codice_scuola ? 1 : 0));
+  const h = createHash('sha256');
+  for (const row of sorted) h.update(`${JSON.stringify(COLUMNS.map((c) => row[c]))}\n`);
+  return h.digest('hex');
 }
 
 /** JSON MIUR → righe normalizzate, deduplicate per codice_scuola (ultimo vince). */

@@ -3,6 +3,7 @@ import { InitialSchema1800000000000 } from './migrations/1800000000000-InitialSc
 import { SeedScuoleSource1800000000001 } from './migrations/1800000000001-SeedScuoleSource.js';
 import { AdminSessionsIdle1800000000002 } from './migrations/1800000000002-AdminSessionsIdle.js';
 import { ObservationKindsAdmin1800000000003 } from './migrations/1800000000003-ObservationKindsAdmin.js';
+import { DatasetContentHash1800000000004 } from './migrations/1800000000004-DatasetContentHash.js';
 
 // Fonte unica di entity e migration (runtime, CLI TypeORM, test).
 // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
@@ -14,4 +15,5 @@ export const MIGRATIONS: Function[] = [
   SeedScuoleSource1800000000001,
   AdminSessionsIdle1800000000002,
   ObservationKindsAdmin1800000000003,
+  DatasetContentHash1800000000004,
 ];

@@ -9,6 +9,8 @@ const STATUS: Record<ImportRunView['status'], { label: string; tone: string }> =
   running: { label: 'In corso', tone: 'info' },
   succeeded: { label: 'Riuscito', tone: 'ok' },
   pending_confirmation: { label: 'In attesa di conferma', tone: 'warn' },
+  unchanged: { label: 'Invariato', tone: 'ok' },
+  rejected: { label: 'Rifiutato (ripristinato)', tone: 'warn' },
   failed: { label: 'Fallito', tone: 'error' },
 };
 
@@ -136,6 +138,9 @@ function DatasetImports({ dataset }: { dataset: string }) {
           }}
         >
           <p>Il pubblico riceverà subito i dati della versione attiva prima di quella attuale.</p>
+          <p>
+            Il contenuto della versione attuale viene rifiutato: se la fonte continua a pubblicare lo stesso file, gli import successivi (pianificati o manuali) lo scartano con esito «Rifiutato (ripristinato)» e non lo riattivano. Gli import restano pianificati: quando il file della fonte viene corretto, il nuovo contenuto è importato normalmente.
+          </p>
         </ConfirmDialog>
       )}
     </div>

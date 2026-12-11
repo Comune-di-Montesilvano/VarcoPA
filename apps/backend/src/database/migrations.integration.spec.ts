@@ -127,9 +127,31 @@ describe('InitialSchema', () => {
     await ins('forbidden_role');
     await ins('bad_request');
     await expect(ins('boh')).rejects.toThrow(/check/);
-    await ds.undoLastMigration();
+    const after = MIGRATIONS.length - 1 - MIGRATIONS.findIndex((m) => m.name === 'ObservationKindsAdmin1800000000003');
+    for (let i = 0; i <= after; i++) await ds.undoLastMigration();
     await expect(ins('forbidden_role')).rejects.toThrow(/check/);
     await ds.runMigrations();
+  });
+
+  it('dataset_versions.content_hash, dataset_rejected_hashes ed esiti unchanged/rejected, reversibili', async () => {
+    await ds.runMigrations();
+    const run = (status: string) =>
+      ds.query(`insert into import_runs (dataset, trigger, status) values ('scuole', 'cron', $1)`, [status]);
+    await run('unchanged');
+    await run('rejected');
+    await expect(run('boh')).rejects.toThrow(/check/);
+    await ds.query(`insert into dataset_versions (dataset, status, content_hash) values ('scuole', 'failed', 'abc')`);
+    await ds.query(`insert into dataset_rejected_hashes (dataset, content_hash) values ('scuole', 'abc')`);
+    await expect(
+      ds.query(`insert into dataset_rejected_hashes (dataset, content_hash) values ('scuole', 'abc')`),
+    ).rejects.toThrow(/duplicate/);
+    await ds.undoLastMigration();
+    await expect(run('unchanged')).rejects.toThrow(/check/);
+    const t = await ds.query(`select 1 from information_schema.tables where table_name = 'dataset_rejected_hashes'`);
+    expect(t).toHaveLength(0);
+    await ds.runMigrations();
+    await ds.query(`delete from import_runs`);
+    await ds.query(`delete from dataset_versions`);
   });
 
   it('down rimuove le tabelle', async () => {

@@ -7,7 +7,7 @@ import { readAccessMode } from './access.controller.js';
 import { ADMIN_SCOPES } from './auth/admin-scopes.js';
 import { windowStart } from './observations.query.js';
 
-export type DatasetAlert = 'import_failed' | 'stale' | 'pending_confirmation' | 'no_active_version';
+export type DatasetAlert = 'import_failed' | 'import_rejected' | 'stale' | 'pending_confirmation' | 'no_active_version';
 
 export interface DatasetStatus {
   dataset: string;
@@ -34,6 +34,8 @@ interface DatasetRow {
   version_id: string | null;
   row_count: number | null;
   activated_at: Date | null;
+  /** Ultima verifica della sorgente con contenuto identico alla versione attiva (import unchanged). */
+  confirmed_at: Date | null;
   run_status: string | null;
   run_finished_at: Date | null;
   run_error: string | null;
@@ -42,6 +44,15 @@ interface DatasetRow {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_DAYS = 7;
+
+/**
+ * Dati vecchi: ne' attivati ne' riconfermati (import con contenuto identico,
+ * esito unchanged) negli ultimi `staleDays` giorni.
+ */
+function isStale(r: DatasetRow, now: number, staleDays: number): boolean {
+  const times = [r.activated_at, r.confirmed_at].filter((d): d is Date => d !== null).map((d) => new Date(d).getTime());
+  return times.length === 0 || now - Math.max(...times) > staleDays * DAY_MS;
+}
 
 /** `alerts.staleDays` come numero > 0; altrimenti il default (3). */
 async function staleDays(settings: AppSettingsService): Promise<number> {
@@ -69,6 +80,8 @@ export class DashboardController {
     const [rows, counters, accessMode, stale] = await Promise.all([
       this.ds.query(
         `select s.dataset, a.version_id, v.row_count, v.activated_at,
+                (select max(u.finished_at) from import_runs u
+                  where u.dataset = s.dataset and u.status = 'unchanged' and u.version_id = a.version_id) as confirmed_at,
                 r.status as run_status, r.finished_at as run_finished_at, r.error as run_error,
                 exists (select 1 from dataset_versions p where p.dataset = s.dataset and p.status = 'pending_confirmation') as pending
            from dataset_sources s
@@ -96,8 +109,9 @@ export class DashboardController {
       datasets: rows.map((r) => {
         const alerts: DatasetAlert[] = [];
         if (r.version_id === null) alerts.push('no_active_version');
-        else if (r.activated_at === null || now - new Date(r.activated_at).getTime() > stale * DAY_MS) alerts.push('stale');
+        else if (isStale(r, now, stale)) alerts.push('stale');
         if (r.run_status === 'failed') alerts.push('import_failed');
+        if (r.run_status === 'rejected') alerts.push('import_rejected');
         if (r.pending) alerts.push('pending_confirmation');
         return {
           dataset: r.dataset,

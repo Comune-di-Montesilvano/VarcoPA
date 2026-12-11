@@ -4,6 +4,9 @@ import { AdminAuditService } from '../admin/audit/admin-audit.service.js';
 /** Tabella delle righe versionate di ciascun dataset (FK version_id ON DELETE CASCADE). */
 const ROW_TABLES: Readonly<Record<string, string>> = { scuole: 'scuole' };
 
+/** Errore registrato su una versione il cui contenuto e' stato rifiutato da un rollback. */
+export const REJECTED_ERROR = 'contenuto identico a una versione annullata con un rollback';
+
 /** not_found: versione inesistente; conflict: stato che non consente l'operazione. */
 export type DatasetVersionErrorKind = 'not_found' | 'conflict';
 
@@ -65,8 +68,25 @@ export class DatasetVersionsService {
     versionId: string,
     rows: number,
     minRatio: number,
-  ): Promise<'succeeded' | 'pending_confirmation'> {
+  ): Promise<'succeeded' | 'pending_confirmation' | 'rejected'> {
     return this.inLock(dataset, async (m) => {
+      // Ricontrollo sotto lock: un rollback concorrente puo' aver appena rifiutato questo contenuto.
+      const [rejected] = (await m.query(
+        `select 1 from dataset_versions v join dataset_rejected_hashes r
+            on r.dataset = v.dataset and r.content_hash = v.content_hash
+          where v.id = $1 and v.dataset = $2`,
+        [versionId, dataset],
+      )) as unknown[];
+      if (rejected !== undefined) {
+        const [, n] = (await m.query(
+          `update dataset_versions set status = 'failed', error = $3, row_count = 0
+            where id = $1 and dataset = $2 and status = 'staging'`,
+          [versionId, dataset, REJECTED_ERROR],
+        )) as [unknown[], number];
+        if (n !== 1) throw new DatasetVersionError('versione non in staging');
+        await m.query(`delete from ${rowTable(dataset)} where version_id = $1`, [versionId]);
+        return 'rejected';
+      }
       const active: { row_count: number }[] = await m.query(
         `select v.row_count from dataset_active a join dataset_versions v on v.id = a.version_id where a.dataset = $1`,
         [dataset],
@@ -100,6 +120,54 @@ export class DatasetVersionsService {
    * Riattiva la versione superseded piu' recente tra quelle create prima
    * dell'attiva corrente; ritorna il suo id. Lancia se non ce n'e' una.
    */
+  /**
+   * Esito anticipato di un import dato l'hash del contenuto scaricato, prima di
+   * creare la versione: `rejected` se il contenuto e' stato annullato con un
+   * rollback, `unchanged` se coincide con la versione attiva (ne ritorna l'id).
+   */
+  async classifyContent(
+    dataset: string,
+    contentHash: string,
+  ): Promise<{ outcome: 'rejected' | 'unchanged' | 'new'; activeVersionId: string | null }> {
+    const rows: { active_id: string | null; active_hash: string | null; rejected: boolean }[] = await this.ds.query(
+      `select a.version_id as active_id, v.content_hash as active_hash,
+              exists (select 1 from dataset_rejected_hashes r where r.dataset = $1 and r.content_hash = $2) as rejected
+         from (select $1::text as dataset) d
+         left join dataset_active a on a.dataset = d.dataset
+         left join dataset_versions v on v.id = a.version_id`,
+      [dataset, contentHash],
+    );
+    const r = rows[0];
+    const activeVersionId = r?.active_id ?? null;
+    if (r?.rejected) return { outcome: 'rejected', activeVersionId };
+    if (r?.active_hash === contentHash) return { outcome: 'unchanged', activeVersionId };
+    return { outcome: 'new', activeVersionId };
+  }
+
+  /**
+   * Un import con contenuto identico all'attiva rende obsolete le versioni in
+   * attesa di conferma (la sorgente e' tornata al contenuto attivo): diventano
+   * failed, righe rimosse. Ritorna quante.
+   */
+  async supersedePending(dataset: string): Promise<number> {
+    return this.inLock(dataset, async (m) => {
+      const [stale] = (await m.query(
+        `update dataset_versions set status = 'failed', error = 'superata da un import successivo'
+          where dataset = $1 and status = 'pending_confirmation' returning id`,
+        [dataset],
+      )) as [{ id: string }[], number];
+      if (stale.length > 0) {
+        await m.query(`delete from ${rowTable(dataset)} where version_id = any($1::uuid[])`, [stale.map((s) => s.id)]);
+      }
+      return stale.length;
+    });
+  }
+
+  /**
+   * Il contenuto della versione annullata viene rifiutato per il dataset: il
+   * prossimo import (pianificato o manuale) dello stesso file non la riattiva;
+   * un file corretto (hash diverso) crea normalmente una nuova versione.
+   */
   async rollback(dataset: string, actor: string): Promise<string> {
     return this.inLock(dataset, async (m) => {
       const current = await this.activeIn(m, dataset);
@@ -114,7 +182,31 @@ export class DatasetVersionsService {
       const target = rows[0]?.id;
       if (target === undefined) throw new DatasetVersionError('nessuna versione precedente per il rollback');
       await this.activateIn(m, dataset, target, ['superseded']);
-      await this.audit(m, actor, 'dataset.rollback', dataset, current, target);
+      // Il contenuto ripristinato e' di nuovo buono per scelta esplicita dell'admin.
+      await m.query(
+        `delete from dataset_rejected_hashes r using dataset_versions v
+          where v.id = $2 and r.dataset = $1 and r.content_hash = v.content_hash`,
+        [dataset, target],
+      );
+      const [rejected] = (await m.query(
+        `insert into dataset_rejected_hashes (dataset, content_hash, version_id, rejected_by)
+         select dataset, content_hash, id, $3 from dataset_versions
+          where id = $2 and dataset = $1 and content_hash is not null
+            and content_hash is distinct from (select content_hash from dataset_versions where id = $4)
+         on conflict (dataset, content_hash) do nothing
+         returning content_hash`,
+        [dataset, current, actor, target],
+      )) as { content_hash: string }[];
+      await this.auditLog.log(
+        {
+          actor,
+          action: 'dataset.rollback',
+          target: dataset,
+          before: { versionId: current },
+          after: { versionId: target, rejectedContentHash: rejected?.content_hash ?? null },
+        },
+        m,
+      );
       return target;
     });
   }

@@ -123,7 +123,7 @@ export function useLoad<T>(path: string): Loaded<T> {
 
 export type { AdminUser, Role };
 export type AccessMode = 'observe' | 'enforce';
-export type DatasetAlert = 'import_failed' | 'stale' | 'pending_confirmation' | 'no_active_version';
+export type DatasetAlert = 'import_failed' | 'import_rejected' | 'stale' | 'pending_confirmation' | 'no_active_version';
 
 export interface DatasetStatus {
   dataset: string;
@@ -150,7 +150,7 @@ export interface SourceView {
   minRatio: number;
 }
 
-export type ImportStatus = 'running' | 'succeeded' | 'pending_confirmation' | 'failed';
+export type ImportStatus = 'running' | 'succeeded' | 'pending_confirmation' | 'unchanged' | 'rejected' | 'failed';
 
 export interface ImportRunView {
   id: string;

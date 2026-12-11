@@ -22,6 +22,12 @@ const toBuffer = (body: unknown) => (Buffer.isBuffer(body) ? body : Buffer.from(
 const serve = (body: unknown) => () => Promise.resolve(toBuffer(body));
 const slow = (body: unknown) => () => new Promise<Buffer>((r) => setTimeout(() => r(toBuffer(body)), 300));
 const firstN = (f: Fixture, n: number): Fixture => ({ '@graph': f['@graph'].slice(0, n) });
+/** Stesso numero di righe, contenuto diverso (nome della prima scuola valida con suffisso). */
+const variant = (f: Fixture, i: number): Fixture => {
+  const graph = f['@graph'] as Record<string, unknown>[];
+  const at = graph.findIndex((r) => r['miur:CODICESCUOLA'] && r['miur:DENOMINAZIONESCUOLA']);
+  return { '@graph': graph.map((r, j) => (j === at ? { ...r, 'miur:DENOMINAZIONESCUOLA': `VARIANTE ${i}` } : r)) };
+};
 
 describe('ScuoleImportService', () => {
   let ds: DataSource;
@@ -67,6 +73,7 @@ describe('ScuoleImportService', () => {
     await ds.query('delete from import_runs');
     await ds.query('delete from dataset_active');
     await ds.query('delete from dataset_versions');
+    await ds.query('delete from dataset_rejected_hashes');
     await ds.query('delete from app_settings');
     await ds.query('delete from admin_audit');
     await ds.query(`update dataset_sources set url = $1, enabled = true, min_ratio = 0.9 where dataset = 'scuole'`, [
@@ -134,7 +141,7 @@ describe('ScuoleImportService', () => {
   it('una nuova versione attivata invalida la pending precedente', async () => {
     await svc.run('manual', serve(fixture));
     const b = await svc.run('manual', serve(firstN(fixture, 5)));
-    const c = await svc.run('manual', serve(fixture));
+    const c = await svc.run('manual', serve(variant(fixture, 1)));
     expect(c.status).toBe('succeeded');
     expect(await versionStatus(b.versionId)).toBe('failed');
     expect(await countRows(b.versionId)).toBe(0);
@@ -197,7 +204,7 @@ describe('ScuoleImportService', () => {
 
   it('rollback riattiva la precedente', async () => {
     const a = await svc.run('manual', serve(fixture));
-    const b = await svc.run('manual', serve(fixture));
+    const b = await svc.run('manual', serve(variant(fixture, 1)));
     expect(await versions.rollback('scuole', 't')).toBe(a.versionId);
     expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
     expect(await versionStatus(b.versionId)).toBe('superseded');
@@ -209,7 +216,7 @@ describe('ScuoleImportService', () => {
   });
 
   it('prune mantiene keep versioni', async () => {
-    for (let i = 0; i < 5; i++) await svc.run('manual', serve(fixture));
+    for (let i = 0; i < 5; i++) await svc.run('manual', serve(variant(fixture, i)));
     expect(await countVersions()).toBe(3);
     const n = Number((await ds.query('select count(*)::int as n from scuole'))[0].n);
     expect(n).toBe(3 * FIXTURE_VALID);
@@ -217,7 +224,7 @@ describe('ScuoleImportService', () => {
 
   it('prune: una serie di versioni fallite non elimina le versioni per il rollback', async () => {
     const a = await svc.run('manual', serve(fixture));
-    await svc.run('manual', serve(fixture));
+    await svc.run('manual', serve(variant(fixture, 1)));
     for (let i = 0; i < 5; i++) {
       await ds.query(`insert into dataset_versions (dataset, status, error) values ('scuole', 'failed', 'x')`);
     }
@@ -236,7 +243,7 @@ describe('ScuoleImportService', () => {
     expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
     const [run] = await ds.query('select status, version_id from import_runs where id = $1', [b.runId]);
     expect(run).toEqual({ status: 'pending_confirmation', version_id: b.versionId });
-    for (let i = 0; i < 3; i++) expect((await svc.run('manual', serve(fixture))).status).toBe('succeeded');
+    for (let i = 0; i < 3; i++) expect((await svc.run('manual', serve(variant(fixture, i)))).status).toBe('succeeded');
     const kept: { n: number }[] = await ds.query(
       `select count(*)::int as n from dataset_versions where status in ('active', 'superseded')`,
     );
@@ -256,7 +263,7 @@ describe('ScuoleImportService', () => {
     const [stuck] = await ds.query(
       `insert into import_runs (dataset, trigger, status) values ('scuole', 'cron', 'running') returning id`,
     );
-    const b = await svc.run('manual', serve(fixture));
+    const b = await svc.run('manual', serve(variant(fixture, 1)));
     expect(b.status).toBe('succeeded');
     expect(await versionStatus(leftover.id)).toBe('failed');
     expect(await countRows(leftover.id)).toBe(0);
@@ -286,7 +293,7 @@ describe('ScuoleImportService', () => {
       spy.mockRestore();
     }
     // Chiusa la sessione, il lock cade: un nuovo import parte.
-    await vi.waitFor(async () => expect((await svc.run('manual', serve(fixture))).status).toBe('succeeded'), {
+    await vi.waitFor(async () => expect((await svc.run('manual', serve(variant(fixture, 1)))).status).toBe('succeeded'), {
       timeout: 5000,
       interval: 100,
     });
@@ -294,7 +301,7 @@ describe('ScuoleImportService', () => {
 
   it('prune usa datasets.keepVersions', async () => {
     await settings.set('datasets.keepVersions', 2, 'test');
-    for (let i = 0; i < 4; i++) await svc.run('manual', serve(fixture));
+    for (let i = 0; i < 4; i++) await svc.run('manual', serve(variant(fixture, i)));
     expect(await countVersions()).toBe(2);
   });
 
@@ -349,6 +356,118 @@ describe('ScuoleImportService', () => {
     expect(o.status).toBe('failed');
     expect(o.error).not.toContain('dettaglio interno');
     expect(isRetryable(o)).toBe(false);
+  });
+
+  describe('impronta del contenuto (hash)', () => {
+    const runStatus = async (runId: string) =>
+      (await ds.query('select status, error, version_id from import_runs where id = $1', [runId]))[0] as {
+        status: string;
+        error: string | null;
+        version_id: string | null;
+      };
+
+    it('contenuto identico all\'attiva: nessuna nuova versione, run unchanged', async () => {
+      const a = await svc.run('cron', serve(fixture));
+      // Stesso contenuto, ordine dei record diverso: stesso hash.
+      const b = await svc.run('cron', serve({ '@graph': [...fixture['@graph']].reverse() }));
+      expect(b).toMatchObject({ status: 'unchanged', versionId: a.versionId, rows: FIXTURE_VALID });
+      expect(isRetryable(b)).toBe(false);
+      expect(await countVersions()).toBe(1);
+      expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
+      expect(await runStatus(b.runId)).toEqual({ status: 'unchanged', error: null, version_id: a.versionId });
+      const [v] = await ds.query('select content_hash from dataset_versions where id = $1', [a.versionId]);
+      expect(v.content_hash).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('import giornalieri identici non eliminano le versioni utili al rollback', async () => {
+      const a = await svc.run('cron', serve(fixture));
+      const b = await svc.run('cron', serve(variant(fixture, 1)));
+      for (let i = 0; i < 5; i++) expect((await svc.run('cron', serve(variant(fixture, 1)))).status).toBe('unchanged');
+      expect(await countVersions()).toBe(2);
+      expect(await versions.activeVersionId('scuole')).toBe(b.versionId);
+      expect(await versions.rollback('scuole', 't')).toBe(a.versionId);
+    });
+
+    it('contenuto cambiato: nuova versione attivata', async () => {
+      const a = await svc.run('cron', serve(fixture));
+      const b = await svc.run('cron', serve(variant(fixture, 1)));
+      expect(b.status).toBe('succeeded');
+      expect(b.versionId).not.toBe(a.versionId);
+      expect(await versions.activeVersionId('scuole')).toBe(b.versionId);
+    });
+
+    it('unchanged rende obsoleta una versione in attesa di conferma', async () => {
+      await svc.run('cron', serve(fixture));
+      const p = await svc.run('cron', serve(firstN(fixture, 5)));
+      expect(p.status).toBe('pending_confirmation');
+      expect((await svc.run('cron', serve(fixture))).status).toBe('unchanged');
+      expect(await versionStatus(p.versionId)).toBe('failed');
+      expect(await countRows(p.versionId)).toBe(0);
+    });
+
+    it('dopo un rollback lo stesso contenuto (cron o manuale) non viene riattivato; uno corretto si', async () => {
+      const good = await svc.run('cron', serve(fixture));
+      const bad = await svc.run('cron', serve(variant(fixture, 666)));
+      expect(bad.status).toBe('succeeded');
+      expect(await versions.rollback('scuole', 'admin1')).toBe(good.versionId);
+      const [rej] = await ds.query('select rejected_by, version_id from dataset_rejected_hashes');
+      expect(rej).toEqual({ rejected_by: 'admin1', version_id: bad.versionId });
+      const [audit] = await ds.query(`select after from admin_audit where action = 'dataset.rollback'`);
+      expect(audit.after.rejectedContentHash).toMatch(/^[0-9a-f]{64}$/);
+
+      for (const trigger of ['cron', 'manual'] as const) {
+        const again = await svc.run(trigger, serve(variant(fixture, 666)));
+        expect(again).toMatchObject({ status: 'rejected', versionId: good.versionId });
+        expect(isRetryable(again)).toBe(false);
+        expect(await versions.activeVersionId('scuole')).toBe(good.versionId);
+        const run = await runStatus(again.runId);
+        expect(run.status).toBe('rejected');
+        expect(run.error).toMatch(/rollback/);
+      }
+      expect(await versionStatus(bad.versionId)).toBe('superseded');
+
+      const fixed = await svc.run('cron', serve(variant(fixture, 2)));
+      expect(fixed.status).toBe('succeeded');
+      expect(await versions.activeVersionId('scuole')).toBe(fixed.versionId);
+    });
+
+    it('rollback concorrente: il contenuto rifiutato dopo la creazione della versione non viene attivato', async () => {
+      await svc.run('cron', serve(fixture));
+      const bad = await svc.run('cron', serve(variant(fixture, 666)));
+      const [{ content_hash: badHash }] = await ds.query('select content_hash from dataset_versions where id = $1', [
+        bad.versionId,
+      ]);
+      await versions.rollback('scuole', 't');
+      // Simula la corsa: il pre-controllo non vede il rifiuto, activateOrPend (sotto lock) si'.
+      const spy = vi
+        .spyOn(versions, 'classifyContent')
+        .mockResolvedValueOnce({ outcome: 'new', activeVersionId: null });
+      try {
+        const again = await svc.run('cron', serve(variant(fixture, 666)));
+        expect(again.status).toBe('rejected');
+        expect(await versionStatus(again.versionId)).toBe('failed');
+        expect(await countRows(again.versionId)).toBe(0);
+        expect((await runStatus(again.runId)).status).toBe('rejected');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(badHash).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('rollback a una versione il cui contenuto era rifiutato ne toglie il rifiuto', async () => {
+      const a = await svc.run('cron', serve(fixture));
+      const b = await svc.run('cron', serve(variant(fixture, 1)));
+      await versions.rollback('scuole', 't'); // rifiuta b, attiva a
+      const c = await svc.run('cron', serve(variant(fixture, 2)));
+      expect(c.status).toBe('succeeded');
+      // Riporto b in superseded (come se fosse stata attiva prima di c) e annullo c.
+      await ds.query(`update dataset_versions set status = 'superseded', created_at = now() - interval '1 minute' where id = $1`, [b.versionId]);
+      await ds.query(`update dataset_versions set created_at = now() - interval '2 minutes' where id = $1`, [a.versionId]);
+      expect(await versions.rollback('scuole', 't')).toBe(b.versionId);
+      const hashes: { version_id: string }[] = await ds.query('select version_id from dataset_rejected_hashes');
+      expect(hashes.map((h) => h.version_id)).toEqual([c.versionId]);
+      expect((await svc.run('cron', serve(variant(fixture, 1)))).status).toBe('unchanged');
+    });
   });
 
   it('sorgente disabilitata: failed senza fetch', async () => {

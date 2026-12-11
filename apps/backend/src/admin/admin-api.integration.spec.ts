@@ -545,6 +545,23 @@ describe('API admin (Postgres, LDAP mock)', () => {
       expect((await admin.get('/api/admin/dashboard')).body.datasets[0].alerts).toEqual(['stale']);
     });
 
+    it('import unchanged recente sulla versione attiva: non stale; import rejected segnalato', async () => {
+      const v = await ageActiveVersion(10);
+      await ds.query(
+        `insert into import_runs (dataset, trigger, status, finished_at, version_id) values ('scuole', 'cron', 'unchanged', now(), $1)`,
+        [v],
+      );
+      let res = await viewer.get('/api/admin/dashboard').expect(200);
+      expect(res.body.datasets[0].alerts).toEqual([]);
+      await ds.query(
+        `insert into import_runs (dataset, trigger, status, started_at, finished_at, version_id, error)
+         values ('scuole', 'cron', 'rejected', now() + interval '1 second', now() + interval '1 second', $1, 'contenuto annullato')`,
+        [v],
+      );
+      res = await viewer.get('/api/admin/dashboard').expect(200);
+      expect(res.body.datasets[0].alerts).toEqual(['import_rejected']);
+    });
+
     it('versione recente: nessun allarme; import fallito e versione in attesa segnalati', async () => {
       const v = await ageActiveVersion(1);
       let res = await viewer.get('/api/admin/dashboard').expect(200);

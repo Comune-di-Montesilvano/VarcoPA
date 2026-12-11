@@ -48,6 +48,19 @@ describe('Import', () => {
     expect(fetchMock).toHaveBeenCalledWith(`/api/admin/imports/scuole/versions/${PENDING_ID}/confirm`, expect.objectContaining({ method: 'POST' }));
   });
 
+  it('esiti invariato e rifiutato; il dialogo di ripristino spiega il rifiuto del contenuto', async () => {
+    const user = userEvent.setup();
+    mockApi('/api/admin/imports/scuole', [
+      { id: '5', trigger: 'cron', status: 'rejected', startedAt: '2026-12-12T03:00:00.000Z', finishedAt: '2026-12-12T03:00:05.000Z', rows: 900, error: 'contenuto identico a una versione annullata con un rollback', versionId: null, versionStatus: null },
+      { id: '4', trigger: 'cron', status: 'unchanged', startedAt: '2026-12-11T03:00:00.000Z', finishedAt: '2026-12-11T03:00:05.000Z', rows: 900, error: null, versionId: null, versionStatus: null },
+    ]);
+    render(<Imports />);
+    expect(await screen.findByText('Rifiutato (ripristinato)')).toBeInTheDocument();
+    expect(screen.getByText('Invariato')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /ripristina versione precedente/i }));
+    expect(within(await screen.findByRole('dialog')).getByText(/non lo riattivano/)).toBeInTheDocument();
+  });
+
   it('il rollback rifiutato mostra l\'errore del server', async () => {
     const user = userEvent.setup();
     mockApi('/api/admin/imports/scuole/rollback', { errore: 'nessuna versione precedente' }, { status: 409 });

@@ -5,6 +5,10 @@ import { fmtDateTime, fmtInt, MODE_LABELS } from '../format';
 const ALERTS: Record<DatasetAlert, { tone: 'error' | 'warn'; text: string }> = {
   no_active_version: { tone: 'error', text: "Nessun dato attivo: l'API pubblica risponde 503 finché un import non va a buon fine." },
   import_failed: { tone: 'error', text: 'Ultimo import fallito: vedere l’errore nella pagina Import.' },
+  import_rejected: {
+    tone: 'warn',
+    text: 'L’ultimo import ha scaricato lo stesso contenuto annullato con il ripristino: la fonte non è ancora corretta, il pubblico riceve la versione ripristinata.',
+  },
   stale: { tone: 'warn', text: 'Dati non aggiornati da più giorni della soglia impostata.' },
   pending_confirmation: { tone: 'warn', text: 'Una nuova versione con meno righe è in attesa di conferma nella pagina Import.' },
 };
@@ -13,6 +17,8 @@ const RUN_LABELS: Record<string, string> = {
   running: 'in corso',
   succeeded: 'riuscito',
   pending_confirmation: 'da confermare',
+  unchanged: 'invariato',
+  rejected: 'rifiutato (ripristinato)',
   failed: 'fallito',
 };
 

@@ -40,7 +40,8 @@ test('login LDAP, configura fonte, importa, dashboard attiva', async ({ page }) 
   const before = await historyCount(page);
   await page.getByRole('button', { name: 'Importa ora' }).click();
   await expect(page.getByText('Import accodato')).toBeVisible();
-  await waitForLatestRun(page, before + 1, 'Riuscito');
+  // Il global setup ha gia' attivato lo stesso file: nessuna nuova versione.
+  await waitForLatestRun(page, before + 1, 'Invariato');
   await expect(historyRows(page).first()).toContainText(String(FULL_ROWS));
 
   await goTo(page, 'Cruscotto');
@@ -49,12 +50,12 @@ test('login LDAP, configura fonte, importa, dashboard attiva', async ({ page }) 
   await expect(page.locator('.facts').getByText(String(FULL_ROWS), { exact: true })).toBeVisible();
 });
 
-test('file ridotto → in attesa di conferma → conferma → rollback', async ({ page, request }) => {
+test('file ridotto → in attesa di conferma → conferma → rollback → stesso file rifiutato', async ({ page, request }) => {
   const admin = await AdminApi.login();
   try {
     const { token } = await admin.createKey(uniq('import-check'), [], true);
     // Versione attiva di partenza: il file completo.
-    expect((await admin.importFile('miur-full.json')).status).toBe('succeeded');
+    expect(['succeeded', 'unchanged']).toContain((await admin.importFile('miur-full.json')).status);
     await expect.poll(() => publicRows(request, token)).toBe(FULL_ROWS);
     await admin.setSourceUrl(`${MIUR_MOCK}/miur-ridotto.json`);
 
@@ -78,9 +79,17 @@ test('file ridotto → in attesa di conferma → conferma → rollback', async (
 
     await page.getByRole('button', { name: 'Ripristina versione precedente' }).click();
     const rollback = page.getByRole('dialog', { name: 'Ripristinare la versione precedente?' });
+    await expect(rollback).toContainText('non lo riattivano');
     await rollback.getByRole('button', { name: 'Ripristina' }).click();
     await expect(page.getByText('Versione precedente ripristinata')).toBeVisible();
     await expect.poll(() => publicRows(request, token)).toBe(FULL_ROWS);
+
+    // La fonte pubblica ancora il file annullato: il prossimo import non lo riattiva.
+    const again = await admin.importFile('miur-ridotto.json');
+    expect(again.status).toBe('rejected');
+    expect(await publicRows(request, token)).toBe(FULL_ROWS);
+    await page.getByRole('button', { name: 'Aggiorna' }).click();
+    await expect(historyRows(page).first()).toContainText('Rifiutato (ripristinato)');
   } finally {
     await admin.setSourceUrl(`${MIUR_MOCK}/miur-full.json`).catch(() => undefined);
     await admin.dispose();
