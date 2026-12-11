@@ -131,6 +131,7 @@ describe('LdapService (reale, client finto)', () => {
       '(|(sAMAccountName=a\\2a\\29\\28uid=\\2a)(userPrincipalName=a\\2a\\29\\28uid=\\2a)(uid=a\\2a\\29\\28uid=\\2a))',
     );
     expect(fake.calls.searches[0]?.base).toBe('DC=comune,DC=example');
+    expect(fake.calls.searches[0]?.options.attributes).toEqual(['memberOf', 'sAMAccountName', 'uid']);
   });
 
   it('password vuota → null senza alcuna connessione (niente bind anonimo)', async () => {
@@ -174,6 +175,11 @@ describe('LdapService (reale, client finto)', () => {
   it('username del principal = nome canonico della directory, non l\'input', async () => {
     const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP], sAMAccountName: 'mario' }] });
     expect(await make(fake).svc.authenticate('MARIO@comune.example', 'pw')).toEqual({ username: 'mario', role: 'admin' });
+  });
+
+  it('senza attributo canonico: username digitato, minuscolo e senza spazi', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }] });
+    expect(await make(fake).svc.authenticate('  Mario.Rossi ', 'pw')).toEqual({ username: 'mario.rossi', role: 'admin' });
   });
 
   it('nessun gruppo mappato → null', async () => {

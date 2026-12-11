@@ -22,7 +22,7 @@ import { Scope, Surface } from '../../http/surface.decorator.js';
 import { AppSettingsService } from '../../settings/app-settings.service.js';
 import { BOOTSTRAP_CONFIG } from '../../shared/shared.module.js';
 import { AdminAuditService } from '../audit/admin-audit.service.js';
-import { ADMIN_SCOPES } from './admin-auth.guard.js';
+import { ADMIN_SCOPES } from './admin-scopes.js';
 import { clearSessionCookie, readSessionCookie, setSessionCookie } from './admin-cookie.js';
 import type { AdminPrincipal } from './admin-principal.js';
 import { AdminSessionsService } from './admin-sessions.service.js';
@@ -113,7 +113,7 @@ export class AdminAuthController {
     // conosce solo dopo la ricerca LDAP. Alias dello stesso utente (mario,
     // mario@comune.example) hanno bucket distinti; il bucket per IP li limita
     // comunque insieme.
-    const buckets = [`login:user:${username.toLowerCase()}`, `login:ip:${ipTrunc}`];
+    const buckets = [`login:user:${username.trim().toLowerCase()}`, `login:ip:${ipTrunc}`];
 
     // Il tentativo si conta prima di verificarlo (atomico: richieste concorrenti
     // non superano il limite) e si annulla se non e' un fallimento: contano

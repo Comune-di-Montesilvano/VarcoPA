@@ -170,7 +170,11 @@ export class LdapService {
         return null;
       }
       // Identita' dalla directory, non l'input (MARIO, mario, mario@comune.it → mario).
-      return { username: entry.canonical ?? username, role };
+      if (entry.canonical === null) {
+        this.logger.warn('utente LDAP senza sAMAccountName/uid: si usa lo username digitato (minuscolo)');
+        return { username: username.trim().toLowerCase(), role };
+      }
+      return { username: entry.canonical, role };
     });
   }
 

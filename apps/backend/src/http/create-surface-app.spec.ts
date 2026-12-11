@@ -91,6 +91,32 @@ class AdminMethodScopes {
 }
 
 @Surface('admin')
+@Scope('admin:anonymous')
+@Controller('api/admin/aperto')
+class AnonClass {
+  @Get() x() { return 'x'; }
+}
+
+@Surface('admin')
+@Controller('api/admin/aperto')
+class AnonOtherHandler {
+  @Scope('admin:anonymous') @Get() x() { return 'x'; }
+}
+
+// Stesso nome del controller reale ma path diverso: rifiutato.
+@Surface('admin')
+@Controller('api/admin/altro')
+class AdminAuthController {
+  @Scope('admin:anonymous') @Post('login') login() { return {}; }
+}
+
+@Surface('admin')
+@Controller('api/admin/auth')
+class AdminAuthLookalike {
+  @Scope('admin:anonymous') @Post('login') login() { return {}; }
+}
+
+@Surface('admin')
 @Controller('api/admin/partial')
 class AdminPartialScopes {
   @Scope('admin:read') @Get() list() { return []; }
@@ -190,6 +216,11 @@ describe('assertSurfaceDeclarations', () => {
     expect(() => assertSurfaceDeclarations([AdminLegacy], 'admin')).toThrow(SurfaceDeclarationError));
   it('admin: @Scope parziale sui metodi → errore', () =>
     expect(() => assertSurfaceDeclarations([AdminPartialScopes], 'admin')).toThrow(SurfaceDeclarationError));
+  it("admin:anonymous rifiutato sulla classe e fuori da AdminAuthController.login/logout", () => {
+    for (const ctl of [AnonClass, AnonOtherHandler, AdminAuthController, AdminAuthLookalike]) {
+      expect(() => assertSurfaceDeclarations([ctl], 'admin')).toThrow(/admin:anonymous/);
+    }
+  });
   it('@Scope vuoto rifiutato alla dichiarazione', () => expect(() => Scope('  ')).toThrow());
   it('accetta dichiarazioni corrette', () => {
     expect(() => assertSurfaceDeclarations([PublicPing, PublicRootPrefix, Legacy], 'public')).not.toThrow();

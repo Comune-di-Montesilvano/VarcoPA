@@ -12,6 +12,14 @@ export const LEGACY_ROUTE: unique symbol = Symbol('varcopa:legacy-route');
 /** Path completi (case-sensitive) ammessi per un controller @LegacyRoute() (spec §5.3). */
 export const LEGACY_ROUTE_PATHS: readonly string[] = ['/scuole.php', '/api/scuole.php'];
 
+/** Scope admin senza sessione: solo login e logout (allowlist esatta qui sotto). */
+export const ADMIN_ANONYMOUS_SCOPE = 'admin:anonymous';
+/** Unici handler ammessi con ADMIN_ANONYMOUS_SCOPE: controller, metodo, path completo. */
+export const ADMIN_ANONYMOUS_ROUTES: readonly { controller: string; method: string; path: string }[] = [
+  { controller: 'AdminAuthController', method: 'login', path: '/api/admin/auth/login' },
+  { controller: 'AdminAuthController', method: 'logout', path: '/api/admin/auth/logout' },
+];
+
 const ROLES: readonly Role[] = ['public', 'private', 'admin'];
 
 export class SurfaceDeclarationError extends Error {
@@ -126,6 +134,8 @@ export function assertSurfaceDeclarations(controllers: Function[], role: Surface
       }
     }
 
+    assertAnonymousScope(ctl, String(surface));
+
     if (surface === 'private' || surface === 'admin') {
       if (!hasScope(ctl, true)) {
         const handlers = routeHandlers(ctl);
@@ -136,6 +146,28 @@ export function assertSurfaceDeclarations(controllers: Function[], role: Surface
         }
       }
     }
+  }
+}
+
+/**
+ * ADMIN_ANONYMOUS_SCOPE salta sessione e ruolo: mai a livello di classe, solo
+ * sugli handler (e sui path) di ADMIN_ANONYMOUS_ROUTES, solo su @Surface('admin').
+ */
+function assertAnonymousScope(ctl: ControllerClass, surface: string): void {
+  const name = ctl.name || '<anonimo>';
+  if (Reflect.getMetadata(SCOPE_METADATA, ctl) === ADMIN_ANONYMOUS_SCOPE) {
+    throw new SurfaceDeclarationError(`${name}: @Scope('${ADMIN_ANONYMOUS_SCOPE}') non ammesso sulla classe`);
+  }
+  for (const h of routeHandlers(ctl)) {
+    if (Reflect.getMetadata(SCOPE_METADATA, h.fn) !== ADMIN_ANONYMOUS_SCOPE) continue;
+    const ok =
+      surface === 'admin' &&
+      routePaths(ctl).every((base) =>
+        routePaths(h.fn).every((sub) =>
+          ADMIN_ANONYMOUS_ROUTES.some((r) => r.controller === ctl.name && r.method === h.name && r.path === joinPath(base, sub)),
+        ),
+      );
+    if (!ok) throw new SurfaceDeclarationError(`${name}.${h.name}: @Scope('${ADMIN_ANONYMOUS_SCOPE}') ammesso solo su login e logout admin`);
   }
 }
 

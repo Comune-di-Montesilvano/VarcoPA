@@ -16,17 +16,9 @@ import { SCOPE_METADATA } from '../../http/surface.decorator.js';
 import { BOOTSTRAP_CONFIG } from '../../shared/shared.module.js';
 import type { AdminRole } from './admin-principal.js';
 import { readSessionCookie } from './admin-cookie.js';
+import { AdminAuthController } from './admin-auth.controller.js';
+import { ADMIN_SCOPES } from './admin-scopes.js';
 import { AdminSessionsService } from './admin-sessions.service.js';
-
-/**
- * Scope admin: lettura (admin e viewer), scrittura (solo admin), anonimo
- * (senza sessione: solo login e logout; il controllo Origin vale comunque).
- */
-export const ADMIN_SCOPES = {
-  read: 'admin:read',
-  write: 'admin:write',
-  anonymous: 'admin:anonymous',
-} as const;
 
 const ROLES_FOR_SCOPE: Readonly<Record<string, readonly AdminRole[]>> = {
   [ADMIN_SCOPES.read]: ['admin', 'viewer'],
@@ -65,7 +57,12 @@ export class AdminAuthGuard implements CanActivate {
     }
 
     const scope: unknown = this.reflector.getAllAndOverride(SCOPE_METADATA, [ctx.getHandler(), ctx.getClass()]);
-    if (scope === ADMIN_SCOPES.anonymous) return true;
+    if (scope === ADMIN_SCOPES.anonymous) {
+      // Difesa in profondita' (oltre al controllo all'avvio): solo login e logout.
+      if (isAnonymousHandler(ctx)) return true;
+      this.reject(req, 403, 'forbidden_role');
+      throw new ForbiddenException();
+    }
     const allowed = typeof scope === 'string' ? ROLES_FOR_SCOPE[scope] : undefined;
     if (!allowed) {
       this.reject(req, 403, 'forbidden_role');
@@ -90,4 +87,11 @@ export class AdminAuthGuard implements CanActivate {
   private reject(req: Request, status: number, kind: ObservationKind): void {
     this.observations?.recordRejection(req, status, kind, 'admin');
   }
+}
+
+/** Identita' (non nome) di classe e handler: solo AdminAuthController.login/logout. */
+function isAnonymousHandler(ctx: ExecutionContext): boolean {
+  const proto = AdminAuthController.prototype as unknown as Record<string, unknown>;
+  const handler: unknown = ctx.getHandler();
+  return ctx.getClass() === AdminAuthController && (handler === proto['login'] || handler === proto['logout']);
 }
