@@ -11,10 +11,10 @@ function withoutZone(ip: string): string {
   return i === -1 ? ip : ip.slice(0, i);
 }
 
-/** BlockList per lista di CIDR; memorizzata perche' la lista e' fissa per processo. */
+/** BlockList per lista di CIDR (anche per egress); memorizzata perche' la lista e' fissa per processo. */
 const blockLists = new WeakMap<readonly string[], BlockList>();
 
-function trustedList(cidrs: readonly string[]): BlockList {
+export function cidrBlockList(cidrs: readonly string[]): BlockList {
   let list = blockLists.get(cidrs);
   if (!list) {
     list = new BlockList();
@@ -43,7 +43,7 @@ function isTrusted(ip: string, list: BlockList): boolean {
 export function resolveClientIp(peer: string, xff: string | undefined, trustedCidrs: string[]): string {
   const peerIp = normalize(withoutZone(peer));
   if (trustedCidrs.length === 0) return peerIp;
-  const list = trustedList(trustedCidrs);
+  const list = cidrBlockList(trustedCidrs);
   if (!isTrusted(peerIp, list)) return peerIp;
 
   const hops = (xff ?? '')
@@ -62,7 +62,7 @@ export function resolveClientIp(peer: string, xff: string | undefined, trustedCi
 }
 
 /** Espande un IPv6 (senza zone) in 8 gruppi numerici. */
-function ipv6Groups(ip: string): number[] {
+export function ipv6Groups(ip: string): number[] {
   let text = ip;
   // IPv4 incorporato nella coda ("::1.2.3.4"): convertito in due gruppi.
   const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
