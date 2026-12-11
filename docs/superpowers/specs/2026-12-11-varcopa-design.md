@@ -135,8 +135,8 @@ provincia, indirizzo, email, sede_direttivo}`), ordinato per nome.
 
 Differenze volute: filtri eseguiti in SQL; `Cache-Control` mantenuto;
 CORS non più `*` ma allowlist di origini configurabile (sito + form.io).
-Un alias temporaneo `/scuole.php` → stesso handler per la transizione,
-rimovibile da configurazione.
+Nessun alias `/scuole.php`: i form del sito vengono aggiornati al nuovo URL
+contestualmente al cutover.
 
 ### 5.4 Sicurezza
 
@@ -145,8 +145,29 @@ rimovibile da configurazione.
   modulo (`scuole:read`, `tinn:...`); scadenza opzionale; revoca immediata.
 - **Admin**: LDAP/AD come ComunicaPA, con mock solo in dev e lock anti-mock
   dopo il primo avvio reale (stesso pattern `system.authRealSeen`).
-- **Segreti in DB**: cifrati AES-256-GCM con `APP_ENCRYPTION_KEY` (pattern
-  `settings-crypto` di ComunicaPA); mai restituiti in chiaro dall'admin API.
+- **Segreti in DB**: mai restituiti in chiaro dall'admin API. Vedi 5.4.1.
+
+#### 5.4.1 Crittografia post-quantum
+
+Requisito: tutta la crittografia scelta da VarcoPA deve resistere ad
+attaccanti quantistici (CNSA 2.0 / NIST PQC come riferimento).
+
+| Uso | Primitiva | Nota PQ |
+|---|---|---|
+| Cifratura segreti a riposo | AES-256-GCM, chiave derivata con HKDF-SHA-384 da `APP_ENCRYPTION_KEY` (256 bit) | Simmetrica a 256 bit: Grover la riduce a ~128 bit effettivi, resta sicura |
+| Hash API key | HMAC-SHA-384 con pepper da env | Le key hanno ≥256 bit di entropia: non serve un KDF lento |
+| Token di sessione admin / firme interne | HMAC-SHA-384, o ML-DSA-65 se serve firma asimmetrica | Niente RSA/ECDSA per firme proprie |
+| Scambio chiavi TLS (pubblico) | Ibrido `X25519MLKEM768` sul reverse proxy | Protegge da *harvest now, decrypt later* |
+| TLS in uscita (MIUR, PDND, connettori) | Ibrido ML-KEM preferito, fallback classico se il server remoto non lo supporta | Dipende dal server remoto |
+| TLS interno app ↔ Postgres/Redis | Rete interna compose; se cifrata, ibrido ML-KEM | |
+
+- **Crypto-agility**: ogni valore cifrato porta un header versionato
+  (`v1:aes256gcm:hkdf-sha384:<kid>:...`) per ruotare chiavi e algoritmi senza
+  migrazioni distruttive; comando di re-cifratura batch.
+- **Vincolo esterno**: PDND impone RS256 per la `client_assertion`. Non è PQ e
+  non dipende da noi; quella chiave resta isolata e cifrata come sopra.
+- Il supporto ML-KEM/ML-DSA dipende dalla versione di OpenSSL nel runtime Node
+  e nel reverse proxy: da verificare e pinnare in fase di piano.
 - **Audit**: ogni richiesta privata registra client, scope, route, esito,
   timestamp, IP; mai il payload. Ogni azione admin registrata. Retention
   configurabile.
@@ -184,6 +205,9 @@ Copia da ComunicaPA e adattamento: `tests.yml`, `release.yml` (GHCR, tag
 - Porta unica per ora, split configurabile da `.env`.
 - Riuso del CNAME `api.comune.montesilvano.pe.it`.
 - v1 senza dati personali; PDND proxy come evoluzione futura.
+- Nessun alias `/scuole.php`.
+- Crittografia post-quantum (5.4.1).
+- Repo pubblico: https://github.com/Comune-di-Montesilvano/VarcoPA
 
 ## 7. Scelte lasciate al builder (proposte, correggibili)
 
@@ -191,7 +215,6 @@ Copia da ComunicaPA e adattamento: `tests.yml`, `release.yml` (GHCR, tag
 - Formato chiave API: `vpa_<prefisso>_<segreto>`.
 - Cron di default import `scuole`: 03:00 giornaliero.
 - Admin frontend minimale in v1 (fonti, import, client, audit).
-- Compatibilità `/scuole.php` attiva di default in v1.
 
 ## 8. Domande aperte
 
