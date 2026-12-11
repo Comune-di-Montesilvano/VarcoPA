@@ -134,7 +134,7 @@ codice_istituto_riferimento, denominazione_istituto, grado_istruzione, comune,
 provincia, indirizzo, email, sede_direttivo}`), ordinato per nome.
 
 Differenze volute: filtri eseguiti in SQL; `Cache-Control` mantenuto;
-CORS non più `*` ma allowlist di origini configurabile (sito + form.io).
+CORS non più `*` ma allowlist di origini gestita da admin UI (vedi 5.4.2).
 Nessun alias `/scuole.php`: i form del sito vengono aggiornati al nuovo URL
 contestualmente al cutover.
 
@@ -168,6 +168,38 @@ attaccanti quantistici (CNSA 2.0 / NIST PQC come riferimento).
   non dipende da noi; quella chiave resta isolata e cifrata come sopra.
 - Il supporto ML-KEM/ML-DSA dipende dalla versione di OpenSSL nel runtime Node
   e nel reverse proxy: da verificare e pinnare in fase di piano.
+
+#### 5.4.2 Origini, allowlist, alert e blocklist (lato pubblico)
+
+- **Allowlist origini** gestita da admin UI (es. sito del Comune, host form.io).
+  Richiesta con header `Origin` presente e non in allowlist → `403` lato
+  server (non solo rifiuto CORS del browser) e conteggiata.
+- **Richieste senza `Origin`** (script, server-to-server): ammesse sul
+  pubblico, soggette a rate limit per IP, conteggiate per IP.
+- **Contatori**: per origine sconosciuta e per IP (`Origin`, `Referer`, IP
+  reale da `X-Forwarded-For` solo se il peer è in `TRUSTED_PROXY_CIDRS`,
+  user-agent troncato), con primo/ultimo visto e totale. Aggregati per finestra
+  temporale, non log per singola richiesta; retention configurabile.
+- **Alert in dashboard**: badge e lista "fonti non autorizzate" con
+  contatore; soglia configurabile per evidenziare picchi; stato
+  nuovo/visto/ignorato.
+- **Azioni da dashboard** su ogni voce: aggiungi ad allowlist, aggiungi a
+  blocklist, ignora.
+- **Blocklist** gestita da UI: per origine e per IP/CIDR, con motivo,
+  autore, scadenza opzionale. Bloccati → `403` prima di qualsiasi
+  elaborazione, conteggio mantenuto.
+- Nota: `Origin`/`Referer` sono falsificabili da client non browser; la
+  blocklist per origine ferma i siti terzi, quella per IP ferma gli script.
+- Modifiche ad allowlist/blocklist applicate senza riavvio (cache in Redis
+  invalidata) e registrate nell'audit admin.
+
+#### 5.4.3 Principio di configurazione
+
+Tutto ciò che è operativo si gestisce da admin UI (fonti, cron, moduli,
+client, scope, finalità, allowlist, blocklist, soglie, retention). In `.env`
+resta solo il bootstrap: segreti (`APP_ENCRYPTION_KEY`, pepper, credenziali
+DB/Redis), porte (`PUBLIC_PORT`, `PRIVATE_PORT`), `TRUSTED_PROXY_CIDRS`,
+connessione LDAP.
 - **Audit**: ogni richiesta privata registra client, scope, route, esito,
   timestamp, IP; mai il payload. Ogni azione admin registrata. Retention
   configurabile.
@@ -207,6 +239,9 @@ Copia da ComunicaPA e adattamento: `tests.yml`, `release.yml` (GHCR, tag
 - v1 senza dati personali; PDND proxy come evoluzione futura.
 - Nessun alias `/scuole.php`.
 - Crittografia post-quantum (5.4.1).
+- CORS ad allowlist gestita da UI; alert in dashboard per fonti non
+  autorizzate con contatore; blocklist (5.4.2).
+- Tutta la configurazione operativa da UI (5.4.3).
 - Repo pubblico: https://github.com/Comune-di-Montesilvano/VarcoPA
 
 ## 7. Scelte lasciate al builder (proposte, correggibili)
@@ -218,6 +253,5 @@ Copia da ComunicaPA e adattamento: `tests.yml`, `release.yml` (GHCR, tag
 
 ## 8. Domande aperte
 
-- Elenco origini CORS ammesse (dominio sito + host form.io).
 - Cosa serve esattamente a TINN (dataset, formato, frequenza) per il primo
   modulo privato.
