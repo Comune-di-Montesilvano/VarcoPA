@@ -21,6 +21,7 @@
 - Crittografia: AES-256-GCM + HKDF-SHA-384 + AAD; HMAC-SHA-384; nessun fallback su decifratura fallita.
 - IP salvati solo troncati (IPv4 /24, IPv6 /48); user-agent troncato a 200 caratteri; retention 90 giorni.
 - Settings operativi in DB (tabella `app_settings`), bootstrap solo in `.env` (elenco §5.4.9 spec).
+- **Test per tutto, eseguiti dalla CI**: nessun codice senza test. Backend: unit + integrazione (Vitest, Postgres/Redis reali in CI); frontend: Vitest + Testing Library; script: `node --test`; e2e: Playwright sullo stack di produzione (Task 17). `tests.yml` esegue unit, integrazione ed e2e su ogni PR (Task 18); `release.yml` riesegue gli e2e sulle immagini firmate prima di pubblicare i tag. Il confronto dal vivo col legacy (Task 10) è l'unico controllo manuale, perché chiama la produzione.
 - Commit su branch `feat/fase-1`, merge su `main` via PR alla fine. Messaggi commit Conventional Commits in inglese, con trailer `Co-Authored-By` come da istruzioni di sessione.
 
 ## Review Focus
@@ -64,7 +65,9 @@ describe('dev stack', () => {
 ```
 
 - [ ] **Step 2: Run** `docker compose build backend && docker compose run --rm backend pnpm test -- src/health.spec.ts` — Expected: PASS (prima di scrivere compose/config: FAIL per servizio mancante).
-- [ ] **Step 3: Commit** `chore: scaffold monorepo and dev stack, add EUPL-1.2 license and README`
+- [ ] **Step 3: CI minima da subito**: `.github/workflows/tests.yml` iniziale su `pull_request` con job `lint+typecheck`, `unit` e `integration` (servizi Postgres e Redis pinnati come nel compose), action pinnate per SHA come in ComunicaPA, `permissions: contents: read`. Ogni task successivo aggiunge i propri test a questi job; Task 17 aggiunge il job `e2e`, Task 18 completa il resto.
+- [ ] **Step 4: Commit** `chore: scaffold monorepo, dev stack and CI tests; add EUPL-1.2 license and README`
+- [ ] **Step 5: Push e PR in bozza** `git push -u origin feat/fase-1 && gh pr create --draft --base main --title "Fase 1: scuole"` — Expected: job `tests` verde sulla PR. Da qui ogni push di ogni task fa girare la CI.
 
 ---
 
@@ -715,19 +718,88 @@ test('prod compose: no-new-privileges ovunque', () => Object.values(prod.service
 
 ---
 
-### Task 17: CI/CD, publiccode, documentazione
+### Task 17: Suite e2e (Playwright)
 
 **Files:**
-- Create: `.github/workflows/{tests.yml,release.yml,security.yml,security-alerts.yml,security-autofix.yml,scorecard.yml,publiccode-validate.yml,ghcr-cleanup.yml,dependabot-automerge.yml,trivy-version-check.yml,toolchain-version-check.yml}`, `.github/dependabot.yml`, `.trivyignore.yaml`, `scripts/` necessari (da ComunicaPA `main`)
+- Create: `e2e/{package.json,playwright.config.ts,tsconfig.json,global-setup.ts,run.sh,docker-compose.e2e.yml,README.md,.gitignore}` (struttura da ComunicaPA `e2e/`, stessa versione di `@playwright/test` e immagine Playwright pinnata per digest)
+- Create: `e2e/fixtures/miur-mock/` (nginx HTTPS con certificato di una CA di test generata da `run.sh`, serve `miur-full.json` e `miur-ridotto.json` derivati dal fixture del Task 8)
+- Create: `e2e/fixtures/ldap/` (server LDAP di test in container pinnato per digest, **ldaps** con la stessa CA di test; utenti `e2e-admin` nel gruppo admin, `e2e-viewer` nel gruppo viewer)
+- Create: `e2e/tests/{public-scuole,legacy-sensor,rejections,admin-import,admin-keys,surface-isolation}.spec.ts`
+- Modify: `pnpm-workspace.yaml` (aggiunge `e2e`, senza script `test`: gira solo con `run.sh`)
+
+**Interfaces:**
+- Consumes: immagini Task 16; API e UI Task 10–15.
+- Produces: `bash e2e/run.sh` → exit 0 se tutta la suite passa; artefatti in `e2e/playwright-report`, `e2e/test-results`.
+
+Stack e2e = `docker-compose.yml` di produzione + `e2e/docker-compose.e2e.yml` (progetto compose `varcopa-e2e`, mai quello dev), `NODE_ENV=production`, **LDAP reale di test in `ldaps://`** (nessun mock: in produzione il mock è rifiutato e così si esercita il vero codice LDAP), `NODE_EXTRA_CA_CERTS` con la CA di test, `EGRESS_INTERNAL_ALLOW` limitato alla sola rete del mock MIUR, segreti random generati da `run.sh`. Playwright gira in container sulla rete dello stack e raggiunge: listener pubblico (`backend:8080`), frontend admin (`frontend-admin:8080`), mock MIUR.
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+// admin-import.spec.ts
+test('login LDAP, configura fonte, importa, dashboard attiva', async ({ page }) => {
+  await loginAs(page, 'e2e-admin');
+  await page.getByRole('link', { name: 'Fonti' }).click();
+  await page.getByLabel('URL').fill(MIUR_MOCK + '/miur-full.json');
+  await page.getByRole('button', { name: 'Salva' }).click();
+  await page.getByRole('link', { name: 'Import' }).click();
+  await page.getByRole('button', { name: 'Importa ora' }).click();
+  await expect(page.getByText('succeeded')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('link', { name: 'Dashboard' }).click();
+  await expect(page.getByText(/nessun dato attivo/i)).toHaveCount(0);
+});
+test('file ridotto → in attesa di conferma → conferma → rollback', async ({ page }) => { /* fonte su miur-ridotto.json, importa, vede "in attesa", conferma, poi rollback; API pubblica riflette ogni passaggio */ });
+test('viewer non vede azioni di modifica', async ({ page }) => { await loginAs(page, 'e2e-viewer'); await page.goto('/import'); await expect(page.getByRole('button', { name: 'Importa ora' })).toHaveCount(0); });
+
+// admin-keys.spec.ts
+test('crea chiave, il token funziona sull’API pubblica dall’origine ammessa', async ({ page, request }) => { /* crea chiave con origine SITE, legge token, GET /public/scuole con X-Api-Key e Origin SITE → 200 */ });
+test('revoca chiave → 401 in modalità obbligatoria', async ({ page, request }) => { /* passa a obbligatoria con conferma, revoca, GET → 401 */ });
+
+// public-scuole.spec.ts
+test('form.io: preflight + GET da browser su pagina dell’origine ammessa', async ({ page }) => { /* page servita da origine SITE (route intercettata) fa fetch con header X-Api-Key → riceve array, nessun errore CORS in console */ });
+test('origine non ammessa da browser → bloccata in obbligatoria', async ({ page }) => { /* fetch da origine diversa → errore, status 403 */ });
+test('parametri form.io ignoti accettati', async ({ request }) => { expect((await request.get('/public/scuole?limit=100&skip=0&sort=x', { headers: auth })).status()).toBe(200); });
+
+// legacy-sensor.spec.ts
+test('/scuole.php registra la chiamata e compare in "Client legacy" con l’origine CORS', async ({ page, request }) => { /* GET /scuole.php con Origin https://altro.example → vista legacy mostra l’origine con contatore ≥ 1 */ });
+test('censisci aggiunge l’origine a una chiave', async ({ page }) => { /* click Censisci → origine nella chiave */ });
+test('disattivato → 410', async ({ page, request }) => { /* interruttore off con conferma → GET /scuole.php 410 */ });
+
+// rejections.spec.ts
+test('ogni rifiuto compare in "Accessi non autorizzati"', async ({ page, request }) => {
+  await request.get('/private/qualcosa');          // 404
+  await request.get('/public/%2e%2e/admin');       // 400
+  await request.post('/public/scuole');            // 405
+  await request.get('/public/scuole', { headers: { Origin: SITE } }); // 401 in obbligatoria
+  await loginAs(page, 'e2e-admin'); await page.goto('/accessi');
+  for (const k of ['not_found', 'bad_path', 'method_not_allowed', 'no_key']) await expect(page.getByRole('row', { name: new RegExp(k) })).toBeVisible();
+});
+
+// surface-isolation.spec.ts
+test('API admin non raggiungibili dal listener pubblico', async ({ request }) => { for (const p of ['/api/admin/auth/me', '/api/admin/public-keys', '/API/ADMIN/auth/me']) expect([400, 404]).toContain((await request.get(PUBLIC + p)).status()); });
+test('frontend admin non inoltra /api/ diversi da /api/admin/', async ({ request }) => { expect((await request.get(ADMIN_UI + '/api/public/scuole')).status()).toBe(404); });
+```
+
+- [ ] **Step 2: Run** `bash e2e/run.sh` — Expected: FAIL finché fixture e stack e2e non sono pronti, poi PASS.
+- [ ] **Step 3: Aggiungi job `e2e` a `tests.yml`** (build locale immagini + `bash e2e/run.sh`, upload artefatti se fallisce).
+- [ ] **Step 4: Commit e push** `test(e2e): Playwright suite on production-like stack, run in CI` — Expected: job `e2e` verde sulla PR.
+
+---
+
+### Task 18: CI/CD, publiccode, documentazione
+
+**Files:**
+- Modify: `.github/workflows/tests.yml` (da Task 1/17)
+- Create: `.github/workflows/{release.yml,security.yml,security-alerts.yml,security-autofix.yml,scorecard.yml,publiccode-validate.yml,ghcr-cleanup.yml,dependabot-automerge.yml,trivy-version-check.yml,toolchain-version-check.yml}`, `.github/dependabot.yml`, `.trivyignore.yaml`, `scripts/` necessari (da ComunicaPA `main`)
 - Create: `publiccode.yml`, `SECURITY.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `docs/cutover-scuole.md`
 - Modify: `README.md` (completo: scopo, architettura a superfici, endpoint `/public/scuole` con esempio di configurazione form.io e header `X-Api-Key`, sensore `/scuole.php`, avvio dev, deploy, sicurezza, licenza EUPL-1.2), `LICENSE` invariata
 
 **Interfaces:**
 - Consumes: immagini Task 16.
 
-Adattamenti: nomi immagini `varcopa-*`; `tests.yml` su `pull_request` **e** `merge_group` (rimuovere le condizioni `github.event_name != 'pull_request'` su build e test); job integration con servizio Postgres; rimuovere riferimenti a frontend-citizen, pdf-extractor, e2e. `publiccode.yml` con `name: VarcoPA`, `localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente`, keywords dalla spec, `developmentStatus: beta`, licenza `EUPL-1.2`. `docs/cutover-scuole.md` = runbook spec §5.3 "Cutover", con come primo controllo prima di toccare il proxy l'esecuzione di `compare-legacy.mjs` contro l'istanza di produzione di VarcoPA (exit 0 richiesto), più: verifica sul host reale dell'IP sorgente visto dietro podman rootless (spec §5.4.5) e richiesta a chi gestisce il proxy di instradare `/public`, `/private`, `/scuole.php`, `/api/scuole.php` verso VarcoPA e di valutare `X25519MLKEM768`. `CLAUDE.md` con comandi dev e regole `@Surface`/crittografia.
+Adattamenti: nomi immagini `varcopa-*`; `tests.yml` su `pull_request` **e** `merge_group` (rimuovere le condizioni `github.event_name != 'pull_request'` su build e test) con job: `lint+typecheck`, `unit` (backend, frontend, `node --test scripts/`), `integration` (servizi Postgres e Redis, migrazioni da zero), `e2e` (build locale delle immagini + `bash e2e/run.sh`, artefatti Playwright caricati se fallisce); check richiesto `tests` = job aggregatore che fallisce se uno qualsiasi fallisce. `release.yml`: job e2e sulle immagini firmate prima di `publish`, come in ComunicaPA. Rimuovere riferimenti a frontend-citizen, pdf-extractor, mailpit. `publiccode.yml` con `name: VarcoPA`, `localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente`, keywords dalla spec, `developmentStatus: beta`, licenza `EUPL-1.2`. `docs/cutover-scuole.md` = runbook spec §5.3 "Cutover", con come primo controllo prima di toccare il proxy l'esecuzione di `compare-legacy.mjs` contro l'istanza di produzione di VarcoPA (exit 0 richiesto), più: verifica sul host reale dell'IP sorgente visto dietro podman rootless (spec §5.4.5) e richiesta a chi gestisce il proxy di instradare `/public`, `/private`, `/scuole.php`, `/api/scuole.php` verso VarcoPA e di valutare `X25519MLKEM768`. `CLAUDE.md` con comandi dev e regole `@Surface`/crittografia.
 
 - [ ] **Step 1: Run** actionlint e validazione `publiccode.yml` con gli stessi strumenti e versioni pinnate usati nei workflow di ComunicaPA (`security.yml`, `publiccode-validate.yml`) — Expected: nessun errore.
 - [ ] **Step 2: Commit** `ci: tests, release and security workflows; publiccode and docs`
-- [ ] **Step 3: Push e PR** `git push -u origin feat/fase-1 && gh pr create --base main --title "Fase 1: scuole" ...` — Expected: check `tests` verde sulla PR.
+- [ ] **Step 3: Push e PR pronta** `git push && gh pr ready` — Expected: tutti i job di `tests` (unit, integration, e2e) verdi sulla PR.
 - [ ] **Step 4: Prerequisiti org (manuali, da segnalare all'utente)**: GitHub App bot installata sul repo, secret `BOT_CLIENT_ID`/`BOT_PRIVATE_KEY` (anche Dependabot), ruleset su `main` con check `tests` richiesto.
