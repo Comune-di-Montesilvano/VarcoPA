@@ -100,6 +100,16 @@ describe('ScuoleQueryService', () => {
       expect((await search({ limit: '1000' }))!).toHaveLength(24);
     });
 
+    it('versione attiva ma nessun risultato → [] (non null)', async () => {
+      expect(await search({ q: 'NESSUNA SCUOLA CON QUESTO NOME' })).toEqual([]);
+      expect(await search({ istituto: 'XX' })).toEqual([]);
+    });
+
+    it('grado con molte voci limitato, nessun errore', async () => {
+      const many = Array.from({ length: 5000 }, () => 'INFANZIA').join(',');
+      expect(await codici({ grado: many, citta: 'montesilvano' })).toEqual(['PEAA037107', 'PEAA83903D', 'PEAA037051']);
+    });
+
     it('filtri combinati in AND', async () => {
       expect(await codici({ citta: 'montesilvano', grado: 'infanzia', q: 'villa' })).toEqual(['PEAA037051']);
     });

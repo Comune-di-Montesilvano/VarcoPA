@@ -44,12 +44,42 @@ export interface NormalizedFilter {
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;
+/** Difesa in profondita': nessun filtro legittimo e' piu' lungo (troncato, mai 400). */
+const MAX_PARAM_LENGTH = 200;
+/** Ogni voce di grado e' un position() per riga: oltre queste si scartano (mai 400). */
+const MAX_GRADI = 20;
 
 /** Valore stringa proprio della query, trimmato; tutto il resto (array, oggetti, ereditati) vale ''. */
-function param(query: Record<string, unknown>, key: keyof ScuoleFilter): string {
+function rawParam(query: Record<string, unknown>, key: keyof ScuoleFilter): string {
   if (!Object.prototype.hasOwnProperty.call(query, key)) return '';
   const v = query[key];
   return typeof v === 'string' ? v.trim() : '';
+}
+
+/** Come rawParam, troncato a MAX_PARAM_LENGTH. */
+function param(query: Record<string, unknown>, key: keyof ScuoleFilter): string {
+  return rawParam(query, key).slice(0, MAX_PARAM_LENGTH).trim();
+}
+
+/**
+ * Voci di grado (maiuscole, trimmate, senza duplicati, al massimo MAX_GRADI).
+ * Come il legacy, una voce vuota e' sottostringa di ogni grado: l'OR vale
+ * sempre, quindi equivale a nessun filtro. Se il valore supera
+ * MAX_PARAM_LENGTH si tronca e si scarta l'ultima voce, parziale (il taglio
+ * non deve creare una voce vuota, cioe' togliere il filtro).
+ */
+function parseGradi(raw: string): string[] {
+  let grado = raw.toUpperCase();
+  if (grado.length > MAX_PARAM_LENGTH) {
+    grado = grado.slice(0, MAX_PARAM_LENGTH);
+    const cut = grado.lastIndexOf(',');
+    grado = cut === -1 ? grado : grado.slice(0, cut);
+  }
+  grado = grado.trim();
+  if (grado === '') return [];
+  const items = grado.split(',').map((g) => g.trim());
+  if (items.includes('')) return [];
+  return [...new Set(items)].slice(0, MAX_GRADI);
 }
 
 /** Come (int) di PHP sul prefisso intero; senza cifre iniziali → default. Clamp a [1, 1000]. */
@@ -62,7 +92,6 @@ function parseLimit(raw: string): number {
 
 /** Normalizza la query string (Express) in filtri; ignora chiavi ignote e valori non stringa, non lancia mai. */
 export function parseScuoleFilter(query: Record<string, unknown>): NormalizedFilter {
-  const grado = param(query, 'grado').toUpperCase();
   return {
     q: param(query, 'q'),
     provincia: param(query, 'provincia').toUpperCase(),
@@ -70,8 +99,7 @@ export function parseScuoleFilter(query: Record<string, unknown>): NormalizedFil
     citta: param(query, 'citta').toUpperCase(),
     direttivo: param(query, 'direttivo').toUpperCase() === 'SI',
     istituto: param(query, 'istituto').toUpperCase(),
-    // Come il legacy: voci trimmate; una voce vuota resta (sottostringa di tutto).
-    gradi: grado === '' ? [] : grado.split(',').map((g) => g.trim()),
+    gradi: parseGradi(rawParam(query, 'grado')),
     limit: parseLimit(param(query, 'limit')),
   };
 }
@@ -93,17 +121,18 @@ export class ScuoleQueryService {
     private readonly versions: DatasetVersionsService,
   ) {}
 
-  /** `null` se il dataset non ha una versione attiva. */
+  /**
+   * `null` se il dataset non ha una versione attiva. Una sola query legge
+   * puntatore e righe (nessuna finestra tra le due letture); solo se non torna
+   * nulla si controlla l'esistenza della versione attiva (503 contro []).
+   */
   async search(f: NormalizedFilter): Promise<ScuolaResponse[] | null> {
-    const versionId = await this.versions.activeVersionId('scuole');
-    if (versionId === null) return null;
-
-    const params: unknown[] = [versionId];
+    const params: unknown[] = [];
     const bind = (v: unknown): string => {
       params.push(v);
       return `$${params.length}`;
     };
-    const where = ['version_id = $1'];
+    const where = [`version_id = (select version_id from dataset_active where dataset = 'scuole')`];
     if (f.q !== '') {
       const p = bind(`%${escapeLike(f.q)}%`);
       where.push(`(nome_scuola ILIKE ${p} ESCAPE '\\' OR codice_scuola ILIKE ${p} ESCAPE '\\')`);
@@ -136,6 +165,7 @@ export class ScuoleQueryService {
         limit ${limit}::int`,
       params,
     );
+    if (rows.length === 0 && (await this.versions.activeVersionId('scuole')) === null) return null;
     return rows.map((r) => ({
       label: `${r.nome_scuola} (${r.codice_scuola})`,
       value: r.codice_scuola,

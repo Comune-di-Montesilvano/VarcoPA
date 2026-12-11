@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildUrl, diffResults } from './compare-legacy.mjs';
+import { buildUrl, diffResults, resolveApiKey } from './compare-legacy.mjs';
+
+test('chiave: argomento, altrimenti VARCOPA_API_KEY', () => {
+  assert.equal(resolveApiKey('arg', { VARCOPA_API_KEY: 'env' }), 'arg');
+  assert.equal(resolveApiKey(undefined, { VARCOPA_API_KEY: 'env' }), 'env');
+  assert.equal(resolveApiKey('  ', { VARCOPA_API_KEY: ' env ' }), 'env');
+  assert.equal(resolveApiKey(undefined, {}), '');
+});
 
 const s = (codice, extra = {}) => ({
   label: `NOME ${codice} (${codice})`,

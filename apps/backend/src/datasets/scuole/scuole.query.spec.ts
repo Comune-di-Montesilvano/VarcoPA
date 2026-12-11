@@ -46,8 +46,36 @@ describe('parseScuoleFilter', () => {
   it('grado: split su virgola, trim e maiuscolo di ogni voce', () => {
     expect(parseScuoleFilter({ grado: 'infanzia, primaria' }).gradi).toEqual(['INFANZIA', 'PRIMARIA']);
     expect(parseScuoleFilter({ grado: '   ' }).gradi).toEqual([]);
-    // Come il legacy: una voce vuota ("infanzia,") e' sottostringa di tutto.
-    expect(parseScuoleFilter({ grado: 'infanzia,' }).gradi).toEqual(['INFANZIA', '']);
+  });
+
+  it('grado con una voce vuota: come il legacy, nessun filtro (la voce vuota e\' sottostringa di tutto)', () => {
+    expect(parseScuoleFilter({ grado: 'infanzia,' }).gradi).toEqual([]);
+    expect(parseScuoleFilter({ grado: 'infanzia, ,primaria' }).gradi).toEqual([]);
+    expect(parseScuoleFilter({ grado: ',,,,,,,,,,,,,,,,,,,,,,,,,,,,,,' }).gradi).toEqual([]);
+  });
+
+  it('grado: al massimo 20 voci, duplicati rimossi, le altre scartate senza errore', () => {
+    const many = Array.from({ length: 8000 }, (_, i) => `g${i}`).join(',');
+    expect(parseScuoleFilter({ grado: many }).gradi.length).toBeLessThanOrEqual(20);
+    const items = Array.from({ length: 30 }, (_, i) => `x${i}`).join(',');
+    expect(parseScuoleFilter({ grado: items }).gradi).toEqual(Array.from({ length: 20 }, (_, i) => `X${i}`));
+    // Il troncamento a 200 caratteri scarta la voce parziale e non crea una voce vuota (= nessun filtro).
+    expect(parseScuoleFilter({ grado: 'Z,'.repeat(5000) + 'Z' }).gradi).toEqual(['Z']);
+    expect(parseScuoleFilter({ grado: 'infanzia,' + 'x'.repeat(300) }).gradi).toEqual(['INFANZIA']);
+    expect(parseScuoleFilter({ grado: 'infanzia,INFANZIA, infanzia' }).gradi).toEqual(['INFANZIA']);
+  });
+
+  it('ogni parametro stringa troncato a 200 caratteri', () => {
+    const long = 'a'.repeat(5000);
+    const f = parseScuoleFilter({ q: long, provincia: long, regione: long, citta: long, istituto: long, grado: long, limit: '7' + '0'.repeat(5000) });
+    expect(f.q).toHaveLength(200);
+    expect(f.provincia).toHaveLength(200);
+    expect(f.regione).toHaveLength(200);
+    expect(f.citta).toHaveLength(200);
+    expect(f.istituto).toHaveLength(200);
+    expect(f.gradi).toEqual(['A'.repeat(200)]);
+    expect(f.limit).toBe(1000);
+    expect(parseScuoleFilter({ q: `  ${'b'.repeat(300)}  ` }).q).toBe('b'.repeat(200));
   });
 
   it('ignora chiavi ignote e valori non stringa, non lancia mai', () => {

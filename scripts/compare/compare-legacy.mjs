@@ -2,7 +2,12 @@
 // Confronto dal vivo tra scuole.php (legacy) e GET /public/scuole di VarcoPA
 // (spec §5.3). Manuale, prima del cutover; Node puro, nessuna dipendenza.
 //
+//   VARCOPA_API_KEY=... node scripts/compare/compare-legacy.mjs <legacyUrl> <varcopaUrl>
 //   node scripts/compare/compare-legacy.mjs <legacyUrl> <varcopaUrl> <apiKey>
+//
+// La chiave e' meglio passarla da VARCOPA_API_KEY letta senza eco (es.
+// `read -rs VARCOPA_API_KEY; export VARCOPA_API_KEY`): come argomento finisce
+// nella history della shell e nell'elenco dei processi. L'argomento prevale.
 //
 // Solo GET di dati pubblici, pausa di 1 s tra le chiamate. X-Api-Key va solo a
 // VarcoPA, mai al legacy. Prerequisito: VarcoPA ha importato lo stesso URL MIUR
@@ -83,10 +88,23 @@ async function fetchJson(url, headers) {
   return JSON.parse(text);
 }
 
+/** Chiave dall'argomento, altrimenti da VARCOPA_API_KEY; '' se assente. */
+export function resolveApiKey(arg, env) {
+  return (arg ?? '').trim() || (env.VARCOPA_API_KEY ?? '').trim();
+}
+
+const USAGE = [
+  'uso: VARCOPA_API_KEY=<chiave> node compare-legacy.mjs <legacyUrl> <varcopaUrl>',
+  '     node compare-legacy.mjs <legacyUrl> <varcopaUrl> <apiKey>',
+  'Preferire VARCOPA_API_KEY letta senza eco (read -rs): la chiave come argomento',
+  'resta nella history della shell e nell\'elenco dei processi.',
+].join('\n');
+
 async function main(argv) {
-  const [legacyUrl, varcopaUrl, apiKey] = argv;
+  const [legacyUrl, varcopaUrl, keyArg] = argv;
+  const apiKey = resolveApiKey(keyArg, process.env);
   if (!legacyUrl || !varcopaUrl || !apiKey) {
-    console.error('uso: node compare-legacy.mjs <legacyUrl> <varcopaUrl> <apiKey>');
+    console.error(USAGE);
     return 2;
   }
   let total = 0;
