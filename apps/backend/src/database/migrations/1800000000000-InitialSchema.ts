@@ -80,11 +80,11 @@ export class InitialSchema1800000000000 implements MigrationInterface {
       kind text NOT NULL CHECK (kind IN ('no_key','unknown_key','origin_not_allowed','bad_path','method_not_allowed','not_found','rate_limited','login_failed','legacy')),
       status int NOT NULL,
       key_id text,
-      origin text NOT NULL DEFAULT '',
-      referer text NOT NULL DEFAULT '',
+      origin text NOT NULL DEFAULT '' CHECK (char_length(origin) <= 255),
+      referer text NOT NULL DEFAULT '' CHECK (char_length(referer) <= 512),
       path text NOT NULL DEFAULT '' CHECK (char_length(path) <= 200),
-      ip_trunc text NOT NULL DEFAULT '',
-      user_agent text NOT NULL DEFAULT '',
+      ip_trunc text NOT NULL DEFAULT '' CHECK (char_length(ip_trunc) <= 64),
+      user_agent text NOT NULL DEFAULT '' CHECK (char_length(user_agent) <= 200),
       day date NOT NULL,
       count bigint NOT NULL DEFAULT 1,
       first_seen timestamptz NOT NULL DEFAULT now(),
@@ -93,6 +93,7 @@ export class InitialSchema1800000000000 implements MigrationInterface {
     // Chiave di dedup con espressione: deve essere un UNIQUE INDEX, non un vincolo di tabella.
     await q.query(`CREATE UNIQUE INDEX access_observations_dedup_idx ON access_observations
       (surface, kind, status, coalesce(key_id, ''), origin, referer, path, ip_trunc, user_agent, day)`);
+    await q.query(`CREATE INDEX access_observations_day_idx ON access_observations (day)`);
     await q.query(`CREATE TABLE admin_audit (
       id bigserial PRIMARY KEY,
       at timestamptz NOT NULL DEFAULT now(),
@@ -111,6 +112,7 @@ export class InitialSchema1800000000000 implements MigrationInterface {
       expires_at timestamptz NOT NULL,
       revoked_at timestamptz
     )`);
+    await q.query(`CREATE INDEX admin_sessions_expires_idx ON admin_sessions (expires_at)`);
   }
 
   async down(q: QueryRunner): Promise<void> {

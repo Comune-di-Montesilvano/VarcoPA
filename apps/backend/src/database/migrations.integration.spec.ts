@@ -22,8 +22,11 @@ describe('InitialSchema', () => {
     await ds.runMigrations();
   });
   afterAll(async () => {
-    await ds?.destroy();
-    await drop?.();
+    try {
+      await ds?.destroy();
+    } finally {
+      await drop?.();
+    }
   });
 
   it('crea tutte le tabelle', async () => {
@@ -63,6 +66,22 @@ describe('InitialSchema', () => {
         ['/' + 'a'.repeat(200)],
       ),
     ).rejects.toThrow(/check/);
+  });
+
+  it.each([
+    ['origin', 255],
+    ['referer', 512],
+    ['user_agent', 200],
+    ['ip_trunc', 64],
+    ['path', 200],
+  ])('%s: accetta esattamente %i caratteri e rifiuta di piu', async (col, max) => {
+    const ins = (len: number) =>
+      ds.query(
+        `insert into access_observations (surface, kind, status, ${col}, day) values ('admin','not_found',404,$1,'2026-02-02')`,
+        ['x'.repeat(len)],
+      );
+    await ins(max);
+    await expect(ins(max + 1)).rejects.toThrow(/check/);
   });
 
   it('i check di stato rifiutano valori fuori elenco', async () => {
