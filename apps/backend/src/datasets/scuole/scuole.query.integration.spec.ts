@@ -1,7 +1,11 @@
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Module } from '@nestjs/common';
+import request from 'supertest';
 import { DataSource } from 'typeorm';
+import type { BootstrapConfig } from '../../config/bootstrap-config.js';
+import { createSurfaceApp } from '../../http/create-surface-app.js';
 import { requireTestDatabaseUrl } from '../../test-support/test-database-url.js';
 import { createTempDatabase } from '../../database/test-db.js';
 import { ENTITIES, MIGRATIONS } from '../../database/schema.list.js';
@@ -10,6 +14,7 @@ import { AppSetting } from '../../settings/app-setting.entity.js';
 import { AppSettingsService } from '../../settings/app-settings.service.js';
 import { DatasetVersionsService } from '../dataset-versions.service.js';
 import { ScuoleImportService } from './scuole-import.service.js';
+import { ScuolePublicController } from './scuole.public.controller.js';
 import { ScuoleQueryService, parseScuoleFilter } from './scuole.query.js';
 
 const fixture = JSON.parse(
@@ -55,6 +60,25 @@ describe('ScuoleQueryService', () => {
 
   it('nessuna versione attiva → null', async () => {
     expect(await search({})).toBeNull();
+  });
+
+  it('database non raggiungibile: GET /public/scuole → 503 {errore} no-store, non 500', async () => {
+    // Postgres irraggiungibile (porta chiusa): il pool non si connette, ogni query fallisce.
+    const down = new URL(requireTestDatabaseUrl());
+    down.port = '1';
+    const unreachable = new DataSource({ type: 'postgres', url: down.toString(), connectTimeoutMS: 2000 });
+    await expect(unreachable.initialize()).rejects.toThrow();
+    await expect(unreachable.query('select 1')).rejects.toThrow();
+    const deadSvc = new ScuoleQueryService(unreachable, new DatasetVersionsService(unreachable));
+    @Module({ controllers: [ScuolePublicController], providers: [{ provide: ScuoleQueryService, useValue: deadSvc }] })
+    class DownModule {}
+    const app = await createSurfaceApp('public', [DownModule], { trustedProxyCidrs: [] as string[] } as BootstrapConfig);
+    try {
+      const res = await request(app.getHttpServer()).get('/public/scuole?q=a').expect(503).expect('cache-control', 'no-store');
+      expect(res.body).toEqual({ errore: 'Dati non disponibili' });
+    } finally {
+      await app.close();
+    }
   });
 
   describe('con il fixture importato', () => {

@@ -106,10 +106,11 @@ describe('GET /public/scuole (controller)', () => {
     expect(res.text ?? '').toBe('');
   });
 
-  it('errore del DB → 500 JSON no-store, senza dettagli', async () => {
+  it('errore del DB → 503 JSON no-store, senza dettagli', async () => {
     fake.result = new Error('connection refused at 10.0.0.1');
-    const res = await request(app.getHttpServer()).get('/public/scuole').expect(500).expect('cache-control', 'no-store');
-    expect(res.body).toEqual({ errore: 'errore interno' });
+    const res = await request(app.getHttpServer()).get('/public/scuole').expect(503).expect('cache-control', 'no-store');
+    expect(res.body).toEqual({ errore: 'Dati non disponibili' });
+    expect(res.text).not.toContain('10.0.0.1');
   });
 
   it('routing case-sensitive e strict', async () => {
