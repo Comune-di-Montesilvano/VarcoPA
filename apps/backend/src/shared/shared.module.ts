@@ -13,7 +13,7 @@ export interface SharedResources {
  * Risorse create una sola volta in main.ts e condivise da tutte le app Nest
  * dei listener (un pool DB per processo). Sono value provider: Nest non ne
  * gestisce il ciclo di vita, chiuderle spetta a main.ts. Il token DataSource
- * coincide con getDataSourceToken() di @nestjs/typeorm.
+ * e' la classe DataSource di TypeORM (iniettabile per tipo).
  */
 @Module({})
 export class SharedModule {

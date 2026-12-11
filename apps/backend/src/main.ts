@@ -7,6 +7,7 @@ import { createSurfaceApp } from './http/create-surface-app.js';
 import { modulesFor } from './http/surface-modules.js';
 import type { SurfaceAppRole } from './http/surface.decorator.js';
 import { SharedModule } from './shared/shared.module.js';
+import { createCloseAll } from './shutdown.js';
 
 const logger = new Logger('Bootstrap');
 
@@ -22,18 +23,15 @@ async function startApi(): Promise<void> {
     synchronize: false,
   }).initialize();
   const apps: INestApplication[] = [];
+  // Unica chiusura (once-guard) per segnali e avvio fallito; non lancia mai.
+  const closeAll = createCloseAll(apps, dataSource, (msg) => logger.error(msg));
 
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  const onSignal = (signal: string) => {
     logger.log(`${signal}: arresto in corso`);
-    await Promise.allSettled(apps.map((a) => a.close()));
-    await dataSource.destroy();
-    process.exit(0);
+    void closeAll().then(() => process.exit(0));
   };
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
-  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => onSignal('SIGTERM'));
+  process.once('SIGINT', () => onSignal('SIGINT'));
 
   try {
     await dataSource.runMigrations();
@@ -57,8 +55,8 @@ async function startApi(): Promise<void> {
       logger.log(`listener ${role} sulla porta ${port}`);
     }
   } catch (err) {
-    await Promise.allSettled(apps.map((a) => a.close()));
-    await dataSource.destroy();
+    // L'errore originale arriva a main(), che esce con 1.
+    await closeAll();
     throw err;
   }
 }
