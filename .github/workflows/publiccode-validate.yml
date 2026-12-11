@@ -4,7 +4,9 @@
 # modifica del file — richiesto per l'onboarding del software nel catalogo
 # developers.italia.it (art. 69 CAD). Il parser ufficiale (Go, stesso motore
 # usato dal crawler AGID) segnala errori di sintassi/semantica prima che
-# arrivino in produzione, con commenti inline sulla PR.
+# arrivino in produzione, nel log del job (file:riga). Niente commenti inline sulla
+# PR: reviewdog legge il diff della PR dall'API e, con diff grandi, ripiega su
+# `git fetch` dentro il container dell'action, che fallisce (dubious ownership).
 name: publiccode.yml validation
 
 on:
@@ -29,8 +31,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # Commenti inline del parser sulla PR.
-      pull-requests: write
     steps:
       # Traffico in uscita registrato (audit, non bloccato): host contattati nel log del
       # post-step e nella pagina insights StepSecurity della run.
@@ -47,6 +47,4 @@ jobs:
         uses: italia/publiccode-parser-action@f370d239aa3ec57b819909b467ff77679b6dc721 # v1
         with:
           publiccode: publiccode.yml
-          comment-on-pr: ${{ github.event_name == 'pull_request' }}
-        env:
-          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          comment-on-pr: false
