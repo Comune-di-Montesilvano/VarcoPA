@@ -1,0 +1,79 @@
+import 'reflect-metadata';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { DataSource } from 'typeorm';
+import { requireTestDatabaseUrl } from '../test-support/test-database-url.js';
+import { createTempDatabase } from './test-db.js';
+import { ENTITIES, MIGRATIONS } from './schema.list.js';
+
+describe('InitialSchema', () => {
+  let ds: DataSource;
+  let drop: () => Promise<void>;
+
+  beforeAll(async () => {
+    const tmp = await createTempDatabase(requireTestDatabaseUrl(), 'mig');
+    drop = tmp.drop;
+    ds = await new DataSource({
+      type: 'postgres',
+      url: tmp.url,
+      entities: ENTITIES,
+      migrations: MIGRATIONS,
+      synchronize: false,
+    }).initialize();
+    await ds.runMigrations();
+  });
+  afterAll(async () => {
+    await ds?.destroy();
+    await drop?.();
+  });
+
+  it('crea tutte le tabelle', async () => {
+    const t: { table_name: string }[] = await ds.query(
+      `select table_name from information_schema.tables where table_schema='public'`,
+    );
+    expect(t.map((r) => r.table_name)).toEqual(
+      expect.arrayContaining([
+        'app_settings', 'dataset_sources', 'dataset_versions', 'dataset_active', 'import_runs',
+        'scuole', 'public_keys', 'access_observations', 'admin_audit', 'admin_sessions',
+      ]),
+    );
+  });
+
+  it('non rimangono migrazioni pendenti', async () => {
+    expect(await ds.showMigrations()).toBe(false);
+  });
+
+  const obs = (keyId: string | null) =>
+    ds.query(
+      `insert into access_observations (surface, kind, status, key_id, origin, referer, path, ip_trunc, user_agent, day)
+       values ('public','no_key',401,$1,'o','r','/p','1.2.3.0','ua','2026-01-01')`,
+      [keyId],
+    );
+
+  it('dedup access_observations tratta key_id NULL come uguale', async () => {
+    await obs(null);
+    await expect(obs(null)).rejects.toThrow(/duplicate key/);
+    await obs('k1');
+    await expect(obs('k1')).rejects.toThrow(/duplicate key/);
+  });
+
+  it('path oltre 200 caratteri rifiutato', async () => {
+    await expect(
+      ds.query(
+        `insert into access_observations (surface, kind, status, path, day) values ('admin','not_found',404,$1,'2026-01-01')`,
+        ['/' + 'a'.repeat(200)],
+      ),
+    ).rejects.toThrow(/check/);
+  });
+
+  it('i check di stato rifiutano valori fuori elenco', async () => {
+    await expect(
+      ds.query(`insert into dataset_versions (dataset, status) values ('scuole','bogus')`),
+    ).rejects.toThrow(/check/);
+  });
+
+  it('down rimuove le tabelle', async () => {
+    await ds.undoLastMigration();
+    const t = await ds.query(`select 1 from information_schema.tables where table_schema='public' and table_name='scuole'`);
+    expect(t).toHaveLength(0);
+  });
+});
