@@ -12,6 +12,8 @@
     "lint:fix": "eslint \"src/**/*.ts\" --fix",
     "typecheck": "tsc -p tsconfig.spec.json --noEmit",
     "test": "vitest run",
+    "test:unit": "vitest run --exclude \"**/*.integration.spec.ts\"",
+    "test:integration": "vitest run integration.spec.ts",
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {

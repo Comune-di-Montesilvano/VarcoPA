@@ -71,10 +71,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      # Senza servizi: gli spec che richiedono Postgres/Redis (health.spec.ts e
-      # *.integration.spec.ts) girano nel job integration.
+      # Senza servizi: tutti gli spec tranne *.integration.spec.ts (vedi README).
       - name: Test unitari
-        run: pnpm --filter backend exec vitest run --passWithNoTests --exclude '**/health.spec.ts' --exclude '**/*.integration.spec.ts'
+        run: pnpm --filter backend run test:unit
 
   integration:
     name: integration
@@ -133,4 +132,4 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Test di integrazione
-        run: pnpm --filter backend run test
+        run: pnpm --filter backend run test:integration

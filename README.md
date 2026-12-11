@@ -14,12 +14,15 @@ Tutto gira in Docker: non servono Node o pnpm sull'host.
 cp .env.example .env
 # decommenta COMPOSE_FILE in .env (separatore ";" su Windows, ":" su Linux/macOS)
 docker compose build backend
-docker compose run --rm backend pnpm test -- src/health.spec.ts   # un singolo spec
-docker compose run --rm backend pnpm test                          # suite completa
+docker compose run --rm backend pnpm test:unit                          # solo spec unitari (senza DB)
+docker compose run --rm backend pnpm test:integration                   # solo *.integration.spec.ts (Postgres/Redis)
+docker compose run --rm backend pnpm test -- src/health.integration.spec.ts   # un singolo spec
 docker compose run --rm backend sh -c "pnpm lint && pnpm typecheck"
 ```
 
 Postgres e Redis partono automaticamente come dipendenze del servizio `backend`.
+
+**Convenzione test.** Gli spec che richiedono Postgres/Redis si chiamano `*.integration.spec.ts` e girano con `test:integration` (nel job CI `integration`, con `TEST_DATABASE_URL` obbligatoria: senza, falliscono subito con un messaggio chiaro). Tutti gli altri `*.spec.ts` sono unitari, non toccano servizi esterni e girano con `test:unit` (job CI `unit`). Un spec DB con nome sbagliato fallirebbe nel job unit: non rinominarlo per farlo passare.
 
 ## Licenza
 
