@@ -8,7 +8,18 @@ export const SETTING_DEFAULTS = {
   'datasets.keepVersions': 3,
 } as const;
 
-export type SettingKey = keyof typeof SETTING_DEFAULTS;
+/**
+ * Chiavi di sistema: fuori da SETTING_DEFAULTS, quindi mai elencate ne'
+ * modificabili dalle impostazioni dell'admin UI (es. il lock della modalita'
+ * di autenticazione, vedi admin/auth/auth-mode-lock.ts).
+ */
+export const SYSTEM_SETTING_DEFAULTS = {
+  'system.authRealSeen': false as string | false,
+} as const;
+
+export type SettingKey = keyof typeof SETTING_DEFAULTS | keyof typeof SYSTEM_SETTING_DEFAULTS;
+
+const ALL_DEFAULTS: Record<SettingKey, unknown> = { ...SETTING_DEFAULTS, ...SYSTEM_SETTING_DEFAULTS };
 
 const secretContext = (key: SettingKey): SecretContext => ({
   table: 'app_settings',
@@ -25,7 +36,7 @@ export class AppSettingsService {
   /** Valore salvato oppure il default; una chiave cifrata non si legge con get(). */
   async get<T>(key: SettingKey): Promise<T> {
     const row = await this.repo.findOneBy({ key });
-    if (!row) return SETTING_DEFAULTS[key] as T;
+    if (!row) return ALL_DEFAULTS[key] as T;
     if (row.encrypted) throw new Error(`setting "${key}" is encrypted: use getSecret()`);
     return row.value as T;
   }

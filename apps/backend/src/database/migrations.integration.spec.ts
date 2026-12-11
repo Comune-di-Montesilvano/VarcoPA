@@ -94,10 +94,29 @@ describe('InitialSchema', () => {
   it('il seed della sorgente scuole e\' reversibile', async () => {
     await ds.runMigrations();
     expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(1);
+    // Le migrazioni successive al seed vanno annullate prima.
+    const after = MIGRATIONS.length - 1 - MIGRATIONS.findIndex((m) => m.name === 'SeedScuoleSource1800000000001');
+    for (let i = 0; i < after; i++) await ds.undoLastMigration();
     await ds.undoLastMigration();
     expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(0);
     await ds.runMigrations();
     expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(1);
+  });
+
+  it('admin_sessions: last_seen_at e vincolo sul ruolo, reversibili', async () => {
+    await ds.runMigrations();
+    const cols = async () =>
+      ((await ds.query(`select column_name from information_schema.columns where table_name = 'admin_sessions'`)) as { column_name: string }[]).map(
+        (c) => c.column_name,
+      );
+    expect(await cols()).toContain('last_seen_at');
+    await expect(
+      ds.query(`insert into admin_sessions (id_hash, username, role, expires_at) values ('\\x02', 'u', 'root', now())`),
+    ).rejects.toThrow(/check/);
+    await ds.undoLastMigration();
+    expect(await cols()).not.toContain('last_seen_at');
+    await ds.runMigrations();
+    expect(await cols()).toContain('last_seen_at');
   });
 
   it('down rimuove le tabelle', async () => {

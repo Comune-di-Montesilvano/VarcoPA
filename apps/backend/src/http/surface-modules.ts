@@ -1,4 +1,5 @@
 import type { DynamicModule, Type } from '@nestjs/common';
+import { AdminAuthModule } from '../admin/auth/admin-auth.module.js';
 import type { Role } from '../config/bootstrap-config.js';
 import { ScuoleLegacyModule } from '../datasets/scuole/scuole.legacy.module.js';
 import { ScuolePublicModule } from '../datasets/scuole/scuole.public.module.js';
@@ -14,7 +15,8 @@ type ModuleRef = Type | DynamicModule;
 const SURFACE_MODULES: Record<Role, readonly ModuleRef[]> = {
   public: [ScuolePublicModule, ScuoleLegacyModule],
   private: [],
-  admin: [],
+  // AdminAuthModule porta la guardia globale (sessione, ruolo, Origin) di ogni route admin.
+  admin: [AdminAuthModule.register()],
 };
 
 export function modulesFor(role: SurfaceAppRole): ModuleRef[] {

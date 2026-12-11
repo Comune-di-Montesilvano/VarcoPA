@@ -3,6 +3,7 @@ import { Logger, type INestApplication, type INestApplicationContext } from '@ne
 import { NestFactory } from '@nestjs/core';
 import { DataSource } from 'typeorm';
 import { createAccessRuntime } from './access/access-runtime.js';
+import { AuthModeLockError, assertAuthModeAllowed } from './admin/auth/auth-mode-lock.js';
 import { BootstrapConfigError, loadBootstrapConfig, type BootstrapConfig } from './config/bootstrap-config.js';
 import { runMigrationsLocked } from './database/run-migrations.js';
 import { ENTITIES, MIGRATIONS } from './database/schema.list.js';
@@ -66,6 +67,8 @@ function startApi(): Promise<void> {
     const access = createAccessRuntime(cfg, dataSource);
     afterApps.push(access);
     await access.start();
+    // Mock LDAP rifiutato se l'istanza ha gia' visto un login LDAP reale (o in production).
+    await assertAuthModeAllowed(cfg, access.settings);
     const shared = SharedModule.forRoot({ config: cfg, dataSource, access });
     const listeners: [SurfaceAppRole, number][] =
       cfg.ports.private === null
@@ -113,7 +116,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  if (err instanceof BootstrapConfigError) logger.error(err.message);
+  if (err instanceof BootstrapConfigError || err instanceof AuthModeLockError) logger.error(err.message);
   else logger.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
   process.exit(1);
 });
