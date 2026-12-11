@@ -37,9 +37,14 @@ describe('SecretBox', () => {
     expect(() => box.decrypt(v, { table: 'a', recordId: 'b|c', field: 'd' })).toThrow(DecryptError);
   });
   it('kid sconosciuto → DecryptError', () => expect(() => box.decrypt('v1:zz:AAAA:BBBB', ctx)).toThrow(DecryptError));
-  it('tag manomesso → DecryptError', () => {
+  it('tag manomesso (ultimo byte) → DecryptError', () => {
+    // Deterministico: si inverte un bit dell'ultimo byte del tag, mai un valore fisso
+    // che puo' coincidere con quello originale.
     const v = box.encrypt('x', ctx);
-    expect(() => box.decrypt(v.slice(0, -2) + 'AA', ctx)).toThrow(DecryptError);
+    const sealedBytes = Buffer.from(v.split(':')[3] as string, 'base64url').length;
+    const tampered = flipByteInCt(v, sealedBytes - 1);
+    expect(tampered).not.toBe(v);
+    expect(() => box.decrypt(tampered, ctx)).toThrow(DecryptError);
   });
   it('byte di tag o ciphertext manomesso → DecryptError (deterministico)', () => {
     const v = box.encrypt('x', ctx);
