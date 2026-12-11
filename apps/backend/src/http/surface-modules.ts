@@ -1,0 +1,21 @@
+import type { DynamicModule, Type } from '@nestjs/common';
+import type { Role } from '../config/bootstrap-config.js';
+import type { SurfaceAppRole } from './surface.decorator.js';
+
+type ModuleRef = Type | DynamicModule;
+
+/**
+ * Registro dei moduli feature montati da ciascun listener. I task successivi
+ * aggiungono qui i propri moduli; un modulo va solo nel ruolo dei suoi controller
+ * (createSurfaceApp rifiuta l'avvio altrimenti).
+ */
+const SURFACE_MODULES: Record<Role, readonly ModuleRef[]> = {
+  public: [],
+  private: [],
+  admin: [],
+};
+
+export function modulesFor(role: SurfaceAppRole): ModuleRef[] {
+  if (role === 'public+private') return [...SURFACE_MODULES.public, ...SURFACE_MODULES.private];
+  return [...SURFACE_MODULES[role]];
+}
