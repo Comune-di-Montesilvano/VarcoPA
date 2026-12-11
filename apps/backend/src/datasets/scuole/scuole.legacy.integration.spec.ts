@@ -100,6 +100,30 @@ describe('sensore legacy /scuole.php (Postgres)', () => {
     expect(await lastObservation()).toMatchObject({ kind: 'legacy', origin: '', path: '/api/scuole.php' });
   });
 
+  it.each(['post', 'put', 'delete'] as const)(
+    '%s su /scuole.php e /api/scuole.php: 405, registrata come legacy (status 405), CORS *',
+    async (m) => {
+      for (const p of ['/scuole.php', '/api/scuole.php?x=1']) {
+        const res = await request(app.getHttpServer())[m](p).set('Origin', 'https://form-vecchio.example').expect(405);
+        expect(res.headers['access-control-allow-origin']).toBe('*');
+        expect(res.headers['allow']).toBe('GET, HEAD, OPTIONS');
+      }
+      await runtime.observations.flush();
+      const rows = (await ds.query('select kind, status, origin, path from access_observations order by path')) as ObsRow[];
+      expect(rows).toEqual([
+        { kind: 'legacy', status: 405, origin: 'https://form-vecchio.example', path: '/api/scuole.php' },
+        { kind: 'legacy', status: 405, origin: 'https://form-vecchio.example', path: '/scuole.php' },
+      ]);
+    },
+  );
+
+  it('POST su altri path resta method_not_allowed (match esatto, case-sensitive)', async () => {
+    for (const p of ['/Scuole.php', '/scuole.phpx', '/public/scuole']) await request(app.getHttpServer()).post(p).expect(405);
+    await runtime.observations.flush();
+    const kinds = (await ds.query('select distinct kind from access_observations')) as { kind: string }[];
+    expect(kinds).toEqual([{ kind: 'method_not_allowed' }]);
+  });
+
   it('oltre 60/min per IP: la 61a e\' 429 registrata come rate_limited, non come legacy', async () => {
     for (let i = 0; i < 60; i++) await request(app.getHttpServer()).get('/scuole.php').expect(410);
     await request(app.getHttpServer()).get('/scuole.php').expect(429);

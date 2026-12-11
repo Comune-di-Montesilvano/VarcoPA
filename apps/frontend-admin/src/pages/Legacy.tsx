@@ -6,6 +6,12 @@ import { TokenDialog } from '../components/TokenDialog';
 import { fmtDateTime, fmtInt } from '../format';
 import { useCanWrite } from '../session';
 
+/** Le chiamate GET ricevono 410; le altre si distinguono dallo status registrato. */
+const LEGACY_STATUS_NOTE: Record<number, string> = {
+  204: '(preflight OPTIONS)',
+  405: '(metodo diverso da GET, es. POST: 405)',
+};
+
 type EnrollResult = { record: PublicKeyRecord; token?: string };
 
 interface EnrollDialogProps {
@@ -154,10 +160,13 @@ export function Legacy() {
               </thead>
               <tbody>
                 {items.map((o) => (
-                  <tr key={`${o.origin}|${o.referer}|${o.path}|${o.ipTrunc}|${o.userAgent ?? ''}`}>
+                  <tr key={`${o.status}|${o.origin}|${o.referer}|${o.path}|${o.ipTrunc}|${o.userAgent ?? ''}`}>
                     <td>{o.origin ? <span className="mono cell-wrap">{o.origin}</span> : <span className="muted">nessuna (chiamata da server)</span>}</td>
                     <td>{o.referer ? <span className="mono cell-wrap">{o.referer}</span> : <span className="muted">—</span>}</td>
-                    <td className="mono">{o.path}</td>
+                    <td>
+                      <span className="mono">{o.path}</span>
+                      {LEGACY_STATUS_NOTE[o.status] && <span className="muted"> {LEGACY_STATUS_NOTE[o.status]}</span>}
+                    </td>
                     <td className="mono">{o.ipTrunc}</td>
                     <td>{o.userAgent ? <span className="mono cell-wrap">{o.userAgent}</span> : <span className="muted">—</span>}</td>
                     <td className="num">{fmtInt(o.count)}</td>

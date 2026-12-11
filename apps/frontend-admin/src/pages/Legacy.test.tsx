@@ -13,6 +13,19 @@ describe('Client legacy', () => {
     mockApi('/api/admin/public-keys', [KEY_A]);
   });
 
+  it('chiamate non GET (405) e preflight (204) sono indicate accanto al path', async () => {
+    mockApi('/api/admin/legacy', {
+      items: [
+        observation({ kind: 'legacy', status: 405, path: '/scuole.php' }),
+        observation({ kind: 'legacy', status: 204, path: '/api/scuole.php' }),
+      ],
+      truncated: false,
+    });
+    render(<Legacy />);
+    expect(await screen.findByText(/metodo diverso da GET/)).toBeInTheDocument();
+    expect(screen.getByText(/preflight OPTIONS/)).toBeInTheDocument();
+  });
+
   it('Censisci da Client legacy chiama enroll con l\'origine', async () => {
     const user = userEvent.setup();
     mockApi('/api/admin/legacy/enroll', { record: { ...KEY_A, origins: [...KEY_A.origins, 'https://altro.example'] } });

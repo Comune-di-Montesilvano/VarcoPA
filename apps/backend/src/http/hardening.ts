@@ -4,6 +4,7 @@ import type { BootstrapConfig, Role } from '../config/bootstrap-config.js';
 import { resolveClientIp } from './client-ip.js';
 import { JsonErrorFilter, messageForStatus, notifyReject, setSecurityHeaders, writeJsonError, type RejectHook } from './error.filter.js';
 import { isCanonicalRequestTarget } from './request-target.js';
+import { LEGACY_ROUTE_PATHS } from './surface.decorator.js';
 
 export type { RejectHook } from './error.filter.js';
 
@@ -28,6 +29,12 @@ const OTHER_METHODS: readonly string[] = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT
  */
 function allowedMethods(role: Role | 'public+private'): readonly string[] {
   return role === 'public' || role === 'public+private' ? PUBLIC_METHODS : OTHER_METHODS;
+}
+
+/** Path della request-target grezza, senza query string (confronto esatto). */
+function pathOf(originalUrl: string): string {
+  const q = originalUrl.indexOf('?');
+  return q === -1 ? originalUrl : originalUrl.slice(0, q);
 }
 
 /**
@@ -68,9 +75,14 @@ export function applyHardening(
     next();
   });
 
+  const servesLegacy = role === 'public' || role === 'public+private';
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (!methods.includes(req.method)) {
-      notifyReject(onReject, req, 405, 'method_not_allowed');
+      // Il vecchio scuole.php: anche un metodo non ammesso e' una chiamata legacy
+      // (spec §5.3, "ogni chiamata viene registrata"), riconoscibile dallo status 405.
+      const legacy = servesLegacy && LEGACY_ROUTE_PATHS.includes(pathOf(req.originalUrl));
+      notifyReject(onReject, req, 405, legacy ? 'legacy' : 'method_not_allowed');
+      if (legacy) res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Allow', allowHeader);
       writeJsonError(res, 405, messageForStatus(405));
       return;

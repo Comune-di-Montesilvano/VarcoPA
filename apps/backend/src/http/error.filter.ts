@@ -2,7 +2,7 @@ import { Catch, HttpException, Logger, NotFoundException, type ArgumentsHost, ty
 import type { Request, Response } from 'express';
 
 /** Hook per registrare i rifiuti (iniettato da Task 11); mai bloccante per la risposta. */
-export type RejectHook = (req: Request, status: number, kind: 'bad_path' | 'method_not_allowed' | 'not_found') => void;
+export type RejectHook = (req: Request, status: number, kind: 'bad_path' | 'method_not_allowed' | 'not_found' | 'legacy') => void;
 
 const logger = new Logger('JsonErrorFilter');
 

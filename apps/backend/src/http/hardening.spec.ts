@@ -117,6 +117,16 @@ describe('applyHardening (listener public)', () => {
     expect(onReject).toHaveBeenCalledWith(expect.anything(), 405, 'method_not_allowed');
   });
 
+  it('POST su /scuole.php → 405 notificato come legacy, con CORS *', async () => {
+    const res = await request(server).post('/scuole.php?x=1').expect(405);
+    expect(res.headers['access-control-allow-origin']).toBe('*');
+    expect(onReject).toHaveBeenCalledWith(expect.anything(), 405, 'legacy');
+    onReject.mockReset();
+    const other = await request(server).post('/public/scuole.php').expect(405);
+    expect(other.headers['access-control-allow-origin']).toBeUndefined();
+    expect(onReject).toHaveBeenCalledWith(expect.anything(), 405, 'method_not_allowed');
+  });
+
   it.each(['put', 'delete', 'patch'] as const)('%s su public → 405', async (m) => {
     await request(server)[m]('/public/ping').expect(405);
   });
