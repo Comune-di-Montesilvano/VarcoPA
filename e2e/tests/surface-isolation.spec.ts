@@ -27,3 +27,14 @@ test('frontend admin non inoltra /api/ diversi da /api/admin/', async ({ request
   // Le API admin invece passano (401 senza sessione, non 404).
   expect((await request.get(`${ADMIN_URL}/api/admin/auth/me`)).status()).toBe(401);
 });
+
+test('varianti codificate di /public/scuole non arrivano ai dati senza il controllo della chiave', async ({ request }) => {
+  // In osservazione /public/scuole senza chiave risponde 200: se una variante arrivasse
+  // all'handler aggirando il middleware chiavi, risponderebbe 200 anche lei.
+  const variants = ['/%70ublic/scuole', '/public/%73cuole', '/%70%75%62%6c%69%63/%73%63%75%6f%6c%65', '/PUBLIC/scuole'];
+  for (const base of [API_URL, PUBLIC_DIRECT_URL]) {
+    for (const p of variants) {
+      expect([400, 404], `${base}${p}`).toContain((await request.get(`${base}${p}`)).status());
+    }
+  }
+});

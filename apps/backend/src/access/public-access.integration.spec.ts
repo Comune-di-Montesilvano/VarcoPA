@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Controller, Get, Module, type INestApplication } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import request from 'supertest';
@@ -26,7 +26,9 @@ function requireRedisUrl(): string {
 const SITE = 'https://www.comune.example';
 const cfg = { trustedProxyCidrs: [] as string[] } as BootstrapConfig;
 
-@Module({ controllers: [ScuolePublicController], providers: [{ provide: ScuoleQueryService, useValue: { search: async () => [] } }] })
+/** Spia sul servizio: dice se una richiesta e' arrivata all'handler di /public/scuole. */
+const search = vi.fn(async () => []);
+@Module({ controllers: [ScuolePublicController], providers: [{ provide: ScuoleQueryService, useValue: { search } }] })
 class ScuoleTestModule {}
 
 @Surface('admin')
@@ -221,6 +223,43 @@ describe('accesso pubblico (Postgres + Redis)', () => {
     await call().expect(status);
     await runtime.observations.flush();
     expect(await lastObservation()).toMatchObject({ kind, status, surface: 'public' });
+  });
+
+  // Invariante: nessuna route di /public raggiungibile senza passare dal middleware
+  // chiavi. Varianti codificate o alterate del prefisso non arrivano all'handler.
+  describe.each(['observe', 'enforce'] as const)('varianti codificate del path (%s)', (mode) => {
+    it.each([
+      '/%70ublic/scuole',
+      '/%50ublic/scuole',
+      '/public/%73cuole',
+      '/public/scuol%65',
+      '/%70%75%62%6c%69%63/%73%63%75%6f%6c%65',
+      '/PUBLIC/scuole',
+      '/Public/Scuole',
+      '/public/scuole%2F',
+      '/public%2Fscuole',
+      '/public/./scuole',
+      '/x/../public/scuole',
+      '/public//scuole',
+    ])('%s: mai all\'handler senza controllo della chiave, rifiuto registrato', async (path) => {
+      await setMode(mode);
+      search.mockClear();
+      await ds.query('delete from access_observations');
+      const res = await http().get(path).set('Origin', 'https://evil.example');
+      // observe: il path alterato non e' una route (400/404); enforce: 401 dal middleware se il prefisso e' /public.
+      expect(mode === 'observe' ? [400, 404] : [400, 401, 404]).toContain(res.status);
+      expect(search).not.toHaveBeenCalled();
+      await runtime.observations.flush();
+      const o = await lastObservation();
+      expect(o).toMatchObject({ surface: 'public', status: res.status });
+      expect(['bad_path', 'not_found', 'no_key']).toContain(o.kind);
+    });
+  });
+
+  it('controllo: il path canonico arriva all\'handler', async () => {
+    search.mockClear();
+    await http().get('/public/scuole').set('X-Api-Key', token).set('Origin', SITE).expect(200);
+    expect(search).toHaveBeenCalledTimes(1);
   });
 
   it('osservazione in observe: servita (200) e registrata', async () => {
