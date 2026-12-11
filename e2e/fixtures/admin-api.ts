@@ -55,18 +55,18 @@ export class AdminApi {
 
   /**
    * Imposta la modalita' di accesso e attende che il listener pubblico la applichi
-   * (cache riletta su access:changed): una richiesta senza chiave riceve 200 in
-   * osservazione, 401 in obbligatoria.
+   * (cache riletta su access:changed): una richiesta senza chiave riceve 401 solo in
+   * obbligatoria; in osservazione e' servita (200, o 503 finche' non c'e' un dataset
+   * attivo, come al primo avvio nel global setup).
    */
   async setMode(mode: 'observe' | 'enforce'): Promise<void> {
     await ok(await this.ctx.put('access/mode', { data: { mode } }), `modalita' ${mode}`);
-    const expected = mode === 'observe' ? 200 : 401;
     await expect
-      .poll(async () => (await this.ctx.get(`${API_URL}/public/scuole?limit=1`)).status(), {
+      .poll(async () => (await this.ctx.get(`${API_URL}/public/scuole?limit=1`)).status() === 401, {
         message: `modalita' ${mode} non applicata dal listener pubblico`,
         intervals: [250, 500, 1_000],
       })
-      .toBe(expected);
+      .toBe(mode === 'enforce');
   }
 
   async createKey(name: string, origins: string[], allowServer: boolean): Promise<{ record: PublicKeyRecord; token: string }> {
