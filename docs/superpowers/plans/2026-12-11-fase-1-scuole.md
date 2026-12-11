@@ -445,7 +445,9 @@ export function sendScuole(res: Response, rows: ScuolaResponse[] | null, mode: '
 ```
 Semantica (spec §5.3): `q` ILIKE su nome o codice; `provincia`/`regione`/`citta` → `upper(trim(x))` e `position(x in col) > 0`; `direttivo=SI` → `sede_direttivo='SI'`; `istituto` uguaglianza su maiuscolo; `grado` split `,`, OR di `position(upper(trim(g)) in upper(grado_istruzione)) > 0`; `limit` intero, default 200, min 1, max 1000, non numerico → 200; `ORDER BY nome_scuola COLLATE "C", codice_scuola` poi `LIMIT`. Parametri SQL sempre bindati. `label = nome + ' (' + codice + ')'`, `value = codice`. Controller: nessun `ValidationPipe` con `forbidNonWhitelisted`. `sendScuole`: `null` → 503 `{errore:'Dati non disponibili'}` + `no-store`; altrimenti 200, `Cache-Control: private, max-age=3600`, `Vary: Origin, X-Api-Key` (legacy: `public, max-age=3600` e `Access-Control-Allow-Origin: *`, nessun `Vary` su chiave).
 
-Compatibilità: `contract.spec.ts` verifica il contratto della spec §5.3 sul fixture (nomi e ordine dei campi della risposta, `label`/`value`, semantica di ogni filtro), con risultati attesi scritti a mano. Nessuna esecuzione dello script legacy.
+Compatibilità, due livelli:
+- **CI**: `contract.spec.ts` verifica il contratto della spec §5.3 sul fixture (campi, `label`/`value`, semantica di ogni filtro), risultati attesi scritti a mano.
+- **Confronto dal vivo** (manuale, prima del cutover): `scripts/compare/compare-legacy.mjs <legacyUrl> <varcopaUrl> <apiKey>` chiama con GET sia l'endpoint originale (`https://servizi.comune.montesilvano.pe.it/api/scuole.php`) sia `/public/scuole` di VarcoPA con le stesse query e confronta i JSON. Query: `provincia=PE`, `citta=MONTESILVANO`, `provincia=PE&grado=infanzia,primaria`, `provincia=PE&direttivo=SI`, `istituto=<un codice istituto di Montesilvano>`, `q=<parte di un nome>`, `regione=ABRUZZO&grado=secondaria`; tutte con `limit=1000` e filtri abbastanza stretti da restare sotto il limite (così la differenza voluta "ordina poi tronca" non interviene). Confronto: array ordinati per `codice_scuola`, uguaglianza campo per campo; output = elenco differenze per query, exit 1 se ce ne sono. Prerequisito: VarcoPA ha importato lo stesso URL MIUR usato dall'originale. Solo GET di dati pubblici, pausa di 1 s tra le chiamate.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -466,8 +468,9 @@ it('istituto per uguaglianza', async () => expect((await get(`?istituto=${FIXTUR
 ```
 
 - [ ] **Step 2: Run** `docker compose run --rm backend pnpm test -- src/datasets/scuole` — Expected: FAIL.
+- [ ] **Step 2b: Write** `scripts/compare/compare-legacy.mjs` (Node puro, `fetch` nativo, nessuna dipendenza) e il suo test `scripts/compare/compare-legacy.test.mjs` sulla sola funzione di diff: `diffResults(a, b)` → `[]` per array uguali in ordine diverso; segnala codice mancante, codice in più, campo diverso.
 - [ ] **Step 3: Implement**.
-- [ ] **Step 4: Run** — Expected: PASS.
+- [ ] **Step 4: Run** — Expected: PASS. Poi, con stack dev avviato e import fatto dall'URL MIUR reale: `node scripts/compare/compare-legacy.mjs https://servizi.comune.montesilvano.pe.it/api/scuole.php http://localhost:8080/public/scuole <chiave dev>` — Expected: nessuna differenza, exit 0.
 - [ ] **Step 5: Commit** `feat(scuole): public search endpoint compatible with legacy contract`
 
 ---
@@ -722,7 +725,7 @@ test('prod compose: no-new-privileges ovunque', () => Object.values(prod.service
 **Interfaces:**
 - Consumes: immagini Task 16.
 
-Adattamenti: nomi immagini `varcopa-*`; `tests.yml` su `pull_request` **e** `merge_group` (rimuovere le condizioni `github.event_name != 'pull_request'` su build e test); job integration con servizio Postgres; rimuovere riferimenti a frontend-citizen, pdf-extractor, e2e. `publiccode.yml` con `name: VarcoPA`, `localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente`, keywords dalla spec, `developmentStatus: beta`, licenza `EUPL-1.2`. `docs/cutover-scuole.md` = runbook spec §5.3 "Cutover", più: verifica sul host reale dell'IP sorgente visto dietro podman rootless (spec §5.4.5) e richiesta a chi gestisce il proxy di instradare `/public`, `/private`, `/scuole.php`, `/api/scuole.php` verso VarcoPA e di valutare `X25519MLKEM768`. `CLAUDE.md` con comandi dev e regole `@Surface`/crittografia.
+Adattamenti: nomi immagini `varcopa-*`; `tests.yml` su `pull_request` **e** `merge_group` (rimuovere le condizioni `github.event_name != 'pull_request'` su build e test); job integration con servizio Postgres; rimuovere riferimenti a frontend-citizen, pdf-extractor, e2e. `publiccode.yml` con `name: VarcoPA`, `localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente`, keywords dalla spec, `developmentStatus: beta`, licenza `EUPL-1.2`. `docs/cutover-scuole.md` = runbook spec §5.3 "Cutover", con come primo controllo prima di toccare il proxy l'esecuzione di `compare-legacy.mjs` contro l'istanza di produzione di VarcoPA (exit 0 richiesto), più: verifica sul host reale dell'IP sorgente visto dietro podman rootless (spec §5.4.5) e richiesta a chi gestisce il proxy di instradare `/public`, `/private`, `/scuole.php`, `/api/scuole.php` verso VarcoPA e di valutare `X25519MLKEM768`. `CLAUDE.md` con comandi dev e regole `@Surface`/crittografia.
 
 - [ ] **Step 1: Run** actionlint e validazione `publiccode.yml` con gli stessi strumenti e versioni pinnate usati nei workflow di ComunicaPA (`security.yml`, `publiccode-validate.yml`) — Expected: nessun errore.
 - [ ] **Step 2: Commit** `ci: tests, release and security workflows; publiccode and docs`
