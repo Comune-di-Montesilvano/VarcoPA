@@ -1,5 +1,6 @@
 import type { DynamicModule, Type } from '@nestjs/common';
 import type { Role } from '../config/bootstrap-config.js';
+import { ScuolePublicModule } from '../datasets/scuole/scuole.public.module.js';
 import type { SurfaceAppRole } from './surface.decorator.js';
 
 type ModuleRef = Type | DynamicModule;
@@ -10,7 +11,7 @@ type ModuleRef = Type | DynamicModule;
  * (createSurfaceApp rifiuta l'avvio altrimenti).
  */
 const SURFACE_MODULES: Record<Role, readonly ModuleRef[]> = {
-  public: [],
+  public: [ScuolePublicModule],
   private: [],
   admin: [],
 };

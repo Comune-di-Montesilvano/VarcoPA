@@ -75,6 +75,10 @@ jobs:
       - name: Test unitari
         run: pnpm --filter backend run test:unit
 
+      # Script del confronto dal vivo con scuole.php: solo la funzione di diff, Node puro.
+      - name: Test script di confronto legacy
+        run: node --test scripts/compare
+
   integration:
     name: integration
     runs-on: ubuntu-latest
