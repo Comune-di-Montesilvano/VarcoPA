@@ -392,7 +392,7 @@ it('fixture: 24 righe valide su 25', () => expect(extractMiurRecords(fixture).ma
 - Consumes: `safeFetch`, `validateSourceUrl` (Task 7), `extractMiurRecords`/`normalizeMiurScuola` (Task 8), `AppSettingsService` (Task 4).
 - Produces:
 ```ts
-export type ImportOutcome = { status: 'succeeded' | 'pending_confirmation' | 'failed'; runId: string; versionId: string | null; rows: number; error?: string };
+export type ImportOutcome = { status: 'succeeded' | 'pending_confirmation' | 'failed'; runId: string; versionId: string | null; rows: number; error?: string; errorKind?: 'download' | 'format' | 'empty' | 'locked' };
 export class DatasetVersionsService {
   activeVersionId(dataset: string): Promise<string | null>;
   activate(dataset: string, versionId: string): Promise<void>;        // transazione: dataset_active + status active/superseded
@@ -403,9 +403,10 @@ export class DatasetVersionsService {
 export class ScuoleImportService {
   run(trigger: 'cron' | 'manual', fetcher?: (url: string) => Promise<Buffer>): Promise<ImportOutcome>;
 }
+export function isRetryable(o: ImportOutcome): boolean;              // true solo per errori di download (EgressError reason network|timeout|http_status)
 export const IMPORT_QUEUE = 'dataset-import';                          // job data: { dataset: 'scuole', trigger }
 ```
-Algoritmo `run`: `pg_try_advisory_lock(hashtext('import:scuole'))` (se non ottenuto → outcome failed `error: 'import già in corso'`, nessuna nuova riga in `import_runs` running duplicata); fetch dall'URL di `dataset_sources`; `extractMiurRecords` + normalize, deduplica per `codice_scuola` (ultimo vince); 0 righe valide → failed; insert batch (1000) in `scuole` con nuovo `version_id` status `staging`; confronto con `row_count` della versione attiva: `rows < active * min_ratio` → `pending_confirmation`; altrimenti `activate`; `prune(keep = datasets.keepVersions)`; esito in `import_runs`. Su qualunque errore: versione `failed`, righe staging cancellate, versione attiva intatta. Scheduler: legge `dataset_sources.cron` all'avvio del worker e a ogni modifica (evento Redis `settings:changed`), registra job ripetibile BullMQ `upsertJobScheduler('scuole', { pattern: cron, tz: 'Europe/Rome' })`; default cron `0 3 * * *`.
+Algoritmo `run`: `pg_try_advisory_lock(hashtext('import:scuole'))` (se non ottenuto → outcome failed `error: 'import già in corso'`, nessuna nuova riga in `import_runs` running duplicata); fetch dall'URL di `dataset_sources`; `extractMiurRecords` + normalize, deduplica per `codice_scuola` (ultimo vince); 0 righe valide → failed; insert batch (1000) in `scuole` con nuovo `version_id` status `staging`; confronto con `row_count` della versione attiva: `rows < active * min_ratio` → `pending_confirmation`; altrimenti `activate`; `prune(keep = datasets.keepVersions)`; esito in `import_runs`. Su qualunque errore: versione `failed`, righe staging cancellate, versione attiva intatta. Scheduler: legge `dataset_sources.cron` all'avvio del worker e a ogni modifica (evento Redis `settings:changed`), registra job ripetibile BullMQ `upsertJobScheduler('scuole', { pattern: cron, tz: 'Europe/Rome' })`; default cron `0 3 * * *` (aggiornamento ogni 24 ore). Download fallito (rete, timeout, HTTP non 2xx): la versione attiva resta servita invariata e il job viene ritentato con `attempts: 4, backoff: { type: 'exponential', delay: 15 * 60_000 }` (15, 30, 60 min); dopo l'ultimo tentativo l'esito resta `failed` e la dashboard mostra l'alert `import_failed` (e `stale` oltre 3 giorni). Errori di formato/soglia non vengono ritentati.
 
 - [ ] **Step 1: Write the failing tests** (DB temporaneo, `fetcher` iniettato che serve il fixture)
 
@@ -418,6 +419,8 @@ it('zero righe valide → failed', async () => expect((await svc.run('manual', s
 it('due run concorrenti: uno solo importa', async () => { const [x, y] = await Promise.all([svc.run('manual', slow(fixture)), svc.run('manual', serve(fixture))]); expect([x.status, y.status].filter(s => s === 'failed')).toHaveLength(1); });
 it('rollback riattiva la precedente', async () => { const a = await svc.run('manual', serve(fixture)); await svc.run('manual', serve(fixture)); expect(await versions.rollback('scuole', 't')).toBe(a.versionId); });
 it('prune mantiene keep versioni', async () => { for (let i = 0; i < 5; i++) await svc.run('manual', serve(fixture)); expect(await countVersions()).toBe(3); });
+it('download fallito: versione attiva servita invariata, errore ritentabile', async () => { const a = await svc.run('manual', serve(fixture)); const b = await svc.run('cron', () => Promise.reject(new EgressError('network', 'down'))); expect(b.status).toBe('failed'); expect(await versions.activeVersionId('scuole')).toBe(a.versionId); expect(isRetryable(b)).toBe(true); });
+it('errore di formato non ritentabile', async () => expect(isRetryable(await svc.run('cron', serve(Buffer.from('{'))))).toBe(false));
 it('scheduler registra il cron della sorgente', async () => { await scheduler.sync(); expect(queue.upsertJobScheduler).toHaveBeenCalledWith('scuole', { pattern: '0 3 * * *', tz: 'Europe/Rome' }, expect.anything()); });
 ```
 
