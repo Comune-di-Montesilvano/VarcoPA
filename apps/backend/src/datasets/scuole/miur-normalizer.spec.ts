@@ -47,6 +47,15 @@ describe('normalizeMiurScuola', () => {
     expect(normalizeMiurScuola(rec({ 'miur:INDIRIZZOSCUOLA': 12 }))!.indirizzo).toBe('12');
   });
 
+  it('booleani come PHP: true -> "1", false -> ""', () => {
+    expect(normalizeMiurScuola(rec({ 'miur:INDIRIZZOSCUOLA': true }))!.indirizzo).toBe('1');
+    expect(normalizeMiurScuola(rec({ 'miur:INDIRIZZOSCUOLA': false }))!.indirizzo).toBe('');
+  });
+
+  it('maiuscolo Unicode (scelta voluta)', () => {
+    expect(normalizeMiurScuola(rec({ 'miur:DESCRIZIONECOMUNE': 'Pescara à' }))!.comune).toBe('PESCARA À');
+  });
+
   it('comune in maiuscolo, grado conservato', () => {
     const r = normalizeMiurScuola(
       rec({ 'miur:DESCRIZIONECOMUNE': 'Montesilvano', 'miur:DESCRIZIONETIPOLOGIAGRADOISTRUZIONESCUOLA': 'Scuola Primaria' }),

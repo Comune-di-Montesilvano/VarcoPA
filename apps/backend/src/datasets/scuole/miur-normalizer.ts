@@ -28,7 +28,10 @@ export function extractMiurRecords(json: unknown): unknown[] {
 
 // Equivalente di `pulisciTesto` del legacy: non scalare -> '', trim, rimozione dei backslash.
 function clean(value: unknown): string {
-  if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return '';
+  // Divergenze volute da PHP: toUpperCase() (Unicode completo, vs strtoupper byte/ASCII) e trim()
+  // (spazi Unicode, vs trim PHP) non sono identici al legacy.
+  if (typeof value === 'boolean') return value ? '1' : ''; // PHP: (string)true === '1', (string)false === ''
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
   return String(value).trim().replaceAll('\\', '');
 }
 
