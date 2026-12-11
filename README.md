@@ -22,6 +22,14 @@ docker compose run --rm backend sh -c "pnpm lint && pnpm typecheck"
 
 Postgres e Redis partono automaticamente come dipendenze del servizio `backend`.
 
+**Console admin** (`apps/frontend-admin`, React + Vite): `docker compose up -d` e poi http://localhost:3000 (in sviluppo LDAP e' simulato, utente `admin`/`admin`). Il dev server inoltra `/api/admin` al listener admin del backend; `ADMIN_ORIGIN` deve restare `http://localhost:3000`.
+
+```bash
+docker compose build frontend-admin
+docker compose run --rm --no-deps frontend-admin pnpm test
+docker compose run --rm --no-deps frontend-admin sh -c "pnpm lint && pnpm typecheck"
+```
+
 **Convenzione test.** Gli spec che richiedono Postgres/Redis si chiamano `*.integration.spec.ts` e girano con `test:integration` (nel job CI `integration`, con `TEST_DATABASE_URL` obbligatoria: senza, falliscono subito con un messaggio chiaro). Tutti gli altri `*.spec.ts` sono unitari, non toccano servizi esterni e girano con `test:unit` (job CI `unit`). Un spec DB con nome sbagliato fallirebbe nel job unit: non rinominarlo per farlo passare.
 
 ## Licenza

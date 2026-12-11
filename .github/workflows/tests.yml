@@ -45,6 +45,9 @@ jobs:
       - name: Type-check backend (sorgenti e spec)
         run: pnpm --filter backend run typecheck
 
+      - name: Type-check frontend-admin
+        run: pnpm --filter frontend-admin run typecheck
+
   unit:
     name: unit
     runs-on: ubuntu-latest
@@ -74,6 +77,10 @@ jobs:
       # Senza servizi: tutti gli spec tranne *.integration.spec.ts (vedi README).
       - name: Test unitari
         run: pnpm --filter backend run test:unit
+
+      # Console admin: componenti React con Testing Library su jsdom.
+      - name: Test frontend-admin
+        run: pnpm --filter frontend-admin run test
 
       # Script del confronto dal vivo con scuole.php: solo la funzione di diff, Node puro.
       - name: Test script di confronto legacy

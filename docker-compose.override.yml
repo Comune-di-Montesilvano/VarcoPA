@@ -12,7 +12,8 @@ x-backend-env: &backend-env
   APP_ENCRYPTION_KEYS: ${APP_ENCRYPTION_KEYS:-dev1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
   APP_ENCRYPTION_ACTIVE_KID: ${APP_ENCRYPTION_ACTIVE_KID:-dev1}
   ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
-  ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:8081}
+  # Origin del pannello admin in sviluppo: il dev server Vite (frontend-admin).
+  ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:3000}
   TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
   PRIVATE_ALLOWED_CIDRS: ${PRIVATE_ALLOWED_CIDRS:-}
   DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
@@ -71,5 +72,25 @@ services:
       ROLE: worker
     volumes:
       - ./apps/backend/src:/app/apps/backend/src:delegated
+    networks:
+      - varcopa-net
+
+  # Console admin in sviluppo: dev server Vite con proxy /api/admin → listener
+  # admin del backend (porta 8081 sulla rete interna). Solo su localhost.
+  frontend-admin:
+    image: varcopa/frontend-admin:dev
+    build:
+      context: .
+      dockerfile: apps/frontend-admin/Dockerfile.dev
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: development
+      ADMIN_API_TARGET: http://backend:8081
+    volumes:
+      - ./apps/frontend-admin/src:/app/apps/frontend-admin/src:delegated
+      - ./apps/frontend-admin/public:/app/apps/frontend-admin/public:delegated
     networks:
       - varcopa-net
