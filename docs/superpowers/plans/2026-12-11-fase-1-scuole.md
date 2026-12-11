@@ -429,8 +429,7 @@ it('scheduler registra il cron della sorgente', async () => { await scheduler.sy
 
 **Files:**
 - Create: `apps/backend/src/datasets/scuole/scuole.query.ts`, `apps/backend/src/datasets/scuole/scuole.public.controller.ts`
-- Create: `apps/backend/test/fixtures/legacy-golden/*.json` + `scripts/golden/generate-legacy-golden.sh`
-- Test: `apps/backend/src/datasets/scuole/scuole.query.integration.spec.ts`, `apps/backend/src/datasets/scuole/scuole.public.controller.spec.ts`, `apps/backend/src/datasets/scuole/legacy-compat.spec.ts`
+- Test: `apps/backend/src/datasets/scuole/scuole.query.integration.spec.ts`, `apps/backend/src/datasets/scuole/scuole.public.controller.spec.ts`, `apps/backend/src/datasets/scuole/contract.spec.ts`
 
 **Interfaces:**
 - Consumes: `DatasetVersionsService.activeVersionId`, `ScuolaRow`.
@@ -446,7 +445,7 @@ export function sendScuole(res: Response, rows: ScuolaResponse[] | null, mode: '
 ```
 Semantica (spec §5.3): `q` ILIKE su nome o codice; `provincia`/`regione`/`citta` → `upper(trim(x))` e `position(x in col) > 0`; `direttivo=SI` → `sede_direttivo='SI'`; `istituto` uguaglianza su maiuscolo; `grado` split `,`, OR di `position(upper(trim(g)) in upper(grado_istruzione)) > 0`; `limit` intero, default 200, min 1, max 1000, non numerico → 200; `ORDER BY nome_scuola COLLATE "C", codice_scuola` poi `LIMIT`. Parametri SQL sempre bindati. `label = nome + ' (' + codice + ')'`, `value = codice`. Controller: nessun `ValidationPipe` con `forbidNonWhitelisted`. `sendScuole`: `null` → 503 `{errore:'Dati non disponibili'}` + `no-store`; altrimenti 200, `Cache-Control: private, max-age=3600`, `Vary: Origin, X-Api-Key` (legacy: `public, max-age=3600` e `Access-Control-Allow-Origin: *`, nessun `Vary` su chiave).
 
-Golden: `generate-legacy-golden.sh <path-a-scuole.php>` esegue il PHP legacy in `php:8-cli` con `MIUR_JSON_URL` puntato al fixture locale e salva le risposte per un set di query in `legacy-golden/`. Si committano solo gli output (dati pubblici), mai `scuole.php`. Il confronto usa `limit=1000` (il fixture è piccolo: nessuna differenza da troncamento) e ordina entrambi per nome.
+Compatibilità: `contract.spec.ts` verifica il contratto della spec §5.3 sul fixture (nomi e ordine dei campi della risposta, `label`/`value`, semantica di ogni filtro), con risultati attesi scritti a mano. Nessuna esecuzione dello script legacy.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -459,10 +458,14 @@ it('grado multiplo in OR', async () => { const r = (await get('?grado=infanzia,p
 it('ordina per nome poi applica limit', async () => { const all = (await get('?limit=1000')).body; expect((await get('?limit=2')).body).toEqual(all.slice(0, 2)); });
 it('q con caratteri SQL non rompe', () => request(app).get("/public/scuole?q=%27%3B%20drop").expect(200));
 it('header cache e Vary', () => request(app).get('/public/scuole').expect('cache-control', 'private, max-age=3600').expect('vary', /Origin.*X-Api-Key/));
-it.each(goldenCases)('compatibile con legacy: %s', async (name, query, expected) => expect(sortByName((await get(query)).body)).toEqual(sortByName(expected)));
+it('ogni elemento ha esattamente i campi del contratto', async () => expect(Object.keys((await get('?limit=1')).body[0])).toEqual(['label','value','codice_scuola','nome_scuola','codice_istituto_riferimento','denominazione_istituto','grado_istruzione','comune','provincia','indirizzo','email','sede_direttivo']));
+it('label = "nome (codice)", value = codice', async () => { const s = (await get('?limit=1')).body[0]; expect(s.label).toBe(`${s.nome_scuola} (${s.codice_scuola})`); expect(s.value).toBe(s.codice_scuola); });
+it('citta per sottostringa case-insensitive', async () => expect((await get('?citta=silvan&limit=1000')).body.map((s: any) => s.codice_scuola)).toEqual(FIXTURE_EXPECTED.cittaSilvan));
+it('direttivo=SI solo sedi direttivo', async () => expect((await get('?direttivo=si&limit=1000')).body.every((s: any) => s.sede_direttivo === 'SI')).toBe(true));
+it('istituto per uguaglianza', async () => expect((await get(`?istituto=${FIXTURE_EXPECTED.istituto.toLowerCase()}&limit=1000`)).body.map((s: any) => s.codice_scuola)).toEqual(FIXTURE_EXPECTED.istitutoCodici));
 ```
 
-- [ ] **Step 2: Run** `bash scripts/golden/generate-legacy-golden.sh "P:/servizi.comune.montesilvano.pe.it/api/scuole.php"` (una volta, output committati) poi `docker compose run --rm backend pnpm test -- src/datasets/scuole` — Expected: FAIL.
+- [ ] **Step 2: Run** `docker compose run --rm backend pnpm test -- src/datasets/scuole` — Expected: FAIL.
 - [ ] **Step 3: Implement**.
 - [ ] **Step 4: Run** — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(scuole): public search endpoint compatible with legacy contract`
