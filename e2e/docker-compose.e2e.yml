@@ -1,0 +1,136 @@
+# Overlay E2E sullo stack di PRODUZIONE (docker-compose.yml). Mai da solo e mai
+# col progetto `varcopa` (stack dev/prod): lo usa solo e2e/run.sh,
+#   docker compose -f docker-compose.yml -f e2e/docker-compose.e2e.yml \
+#     -p varcopa-e2e --env-file e2e/.e2e-state/env up -d --wait
+# Env file, CA di test, certificati e password li genera run.sh in
+# e2e/.e2e-state/ (gitignorato). I path relativi sono rispetto alla root del
+# repo (la cartella del primo file compose).
+#
+# Aggiunge:
+# - edge: il proxy TLS esterno (https://api.e2e.test, https://admin.e2e.test),
+#   IP fisso in TRUSTED_PROXY_CIDRS;
+# - miur-mock: il server open data MIUR in HTTPS, IP fisso = unica voce di
+#   EGRESS_INTERNAL_ALLOW, raggiunto dal worker sulla rete varcopa-worker;
+# - ldap: OpenLDAP di prova in ldaps:// (in production il mock e' rifiutato).
+# Nessuna porta sull'host: Playwright gira in un container sulla rete varcopa-net.
+
+x-test-nginx: &test-nginx
+  # Stessa immagine (e digest) del runtime di frontend-admin.
+  image: nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+  restart: "no"
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  # nginx (utente 101) sulla 443 senza capability.
+  sysctls:
+    net.ipv4.ip_unprivileged_port_start: "0"
+
+services:
+  backend:
+    ports: !reset []
+    environment:
+      # La CA di test (LDAP, e per coerenza con il worker anche HTTPS in uscita).
+      NODE_EXTRA_CA_CERTS: /run/varcopa/ldap-ca/ca.pem
+    volumes:
+      # Sostituisce il volume named varcopa-ldap-ca (stesso target): mai quello reale.
+      - ./e2e/.e2e-state/tls/ca:/run/varcopa/ldap-ca:ro
+    depends_on:
+      ldap:
+        condition: service_healthy
+    healthcheck:
+      interval: 5s
+      start_period: 120s
+
+  worker:
+    environment:
+      # Il mock MIUR ha un certificato della CA di test.
+      NODE_EXTRA_CA_CERTS: /run/varcopa/ldap-ca/ca.pem
+    volumes:
+      - ./e2e/.e2e-state/tls/ca:/run/varcopa/ldap-ca:ro
+    depends_on:
+      miur-mock:
+        condition: service_started
+
+  frontend-admin:
+    ports: !reset []
+    healthcheck:
+      interval: 5s
+    networks:
+      varcopa-net:
+        # Peer del listener admin: in TRUSTED_PROXY_CIDRS come in produzione.
+        ipv4_address: ${E2E_NET:-10.213}.10.11
+
+  edge:
+    <<: *test-nginx
+    volumes:
+      - ./e2e/fixtures/edge/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./e2e/.e2e-state/tls/edge:/etc/e2e-certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend-admin:
+        condition: service_healthy
+    networks:
+      varcopa-net:
+        ipv4_address: ${E2E_NET:-10.213}.10.10
+        aliases:
+          - api.e2e.test
+          - admin.e2e.test
+
+  miur-mock:
+    <<: *test-nginx
+    volumes:
+      - ./e2e/fixtures/miur-mock/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./e2e/fixtures/miur-mock:/usr/share/nginx/miur:ro
+      - ./e2e/.e2e-state/tls/miur:/etc/e2e-certs:ro
+    networks:
+      varcopa-worker:
+        ipv4_address: ${E2E_NET:-10.213}.11.10
+        aliases:
+          - miur.e2e.test
+
+  ldap:
+    build: ./e2e/fixtures/ldap
+    image: varcopa-e2e-ldap:local
+    restart: "no"
+    init: true
+    environment:
+      LDAP_ROOT_PASSWORD: ${LDAP_ROOT_PASSWORD:?}
+      LDAP_SVC_PASSWORD: ${LDAP_BIND_PASSWORD:?}
+      E2E_ADMIN_PASSWORD: ${E2E_ADMIN_PASSWORD:?}
+      E2E_VIEWER_PASSWORD: ${E2E_VIEWER_PASSWORD:?}
+    volumes:
+      - ./e2e/.e2e-state/tls/ldap:/certs:ro
+    networks:
+      varcopa-net:
+        aliases:
+          - ldap.e2e.test
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ldap/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+# Subnet fisse (IP statici di edge, frontend-admin e mock); gli IP dinamici
+# (Playwright compreso) solo nella meta' alta, mai in conflitto con quelli fissi.
+networks:
+  varcopa-net:
+    ipam:
+      config:
+        - subnet: ${E2E_NET:-10.213}.10.0/24
+          ip_range: ${E2E_NET:-10.213}.10.128/25
+  varcopa-worker:
+    ipam:
+      config:
+        - subnet: ${E2E_NET:-10.213}.11.0/24
+          ip_range: ${E2E_NET:-10.213}.11.128/25
+  varcopa-data:
+    ipam:
+      config:
+        - subnet: ${E2E_NET:-10.213}.12.0/24
+
+volumes:
+  # Il volume a nome fisso del compose di produzione non viene mai toccato.
+  ldap_ca:
+    name: varcopa-e2e-ldap-ca

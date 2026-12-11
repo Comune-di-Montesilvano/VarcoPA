@@ -48,6 +48,16 @@ jobs:
       - name: Type-check frontend-admin
         run: pnpm --filter frontend-admin run typecheck
 
+      - name: Type-check e2e
+        run: pnpm --filter e2e run typecheck
+
+      # @playwright/test e immagine Playwright di e2e/run.sh si aggiornano insieme.
+      - name: Versione Playwright allineata
+        run: |
+          pkg=$(node -p "require('./e2e/package.json').devDependencies['@playwright/test']")
+          grep -q "mcr.microsoft.com/playwright:v${pkg}-noble@sha256:" e2e/run.sh \
+            || { echo "e2e/run.sh non usa l'immagine Playwright v${pkg}" >&2; exit 1; }
+
   unit:
     name: unit
     runs-on: ubuntu-latest
@@ -148,3 +158,36 @@ jobs:
 
       - name: Test di integrazione
         run: pnpm --filter backend run test:integration
+
+  # Suite Playwright sullo stack di produzione di prova (e2e/run.sh): immagini
+  # costruite in locale dagli stessi Dockerfile (mai pubblicate), progetto compose
+  # varcopa-e2e, LDAP reale in ldaps://, mock MIUR in HTTPS, segreti random.
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: E2E Playwright
+        run: bash e2e/run.sh
+
+      # Solo su fallimento: trace e screenshot possono contenere i valori digitati
+      # (password random del run, gia' distrutte con lo stack).
+      - name: Upload report e2e
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report-${{ github.run_id }}
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 3
+          if-no-files-found: ignore
