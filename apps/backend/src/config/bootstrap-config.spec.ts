@@ -88,6 +88,10 @@ describe('loadBootstrapConfig', () => {
       const c = load({ APP_ENCRYPTION_KEYS: `dev1:${EXAMPLE_ENCRYPTION_KEY}`, APP_ENCRYPTION_ACTIVE_KID: 'dev1', ADMIN_SESSION_KEY: EXAMPLE_SESSION_KEY, NODE_ENV: 'development' });
       expect(c.sessionKey.length).toBe(57);
     });
+    it('rifiuta la password Postgres di .env.example in DATABASE_URL', () =>
+      noValueLeak({ DATABASE_URL: 'postgres://varcopa:varcopa_dev_password@postgres:5432/varcopa_db' }, /DATABASE_URL.*esempio/, 'varcopa_dev_password'));
+    it('fuori da production la password di esempio resta ammessa', () =>
+      expect(load({ DATABASE_URL: 'postgres://varcopa:varcopa_dev_password@postgres:5432/varcopa_db' }).databaseUrl).toContain('@postgres'));
     it('rifiuta ADMIN_ORIGIN http:', () => bad({ ...prod, ADMIN_ORIGIN: 'http://varcopa-admin.intranet' }, /ADMIN_ORIGIN.*https/));
     it('fuori da production ADMIN_ORIGIN http: ammesso', () =>
       expect(load({ ADMIN_ORIGIN: 'http://localhost:3000' }).adminOrigin).toBe('http://localhost:3000'));
@@ -100,6 +104,12 @@ describe('loadBootstrapConfig', () => {
   it.each(['0', '65536', '80a'])('porta non valida %s -> errore', (p) => bad({ PUBLIC_PORT: p }, /PUBLIC_PORT/));
   it('CIDR IPv4 con prefisso > 32 -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.0/33' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.0\/33/));
   it('CIDR IPv6 con prefisso > 128 -> errore', () => bad({ PRIVATE_ALLOWED_CIDRS: 'fd00::/129' }, /PRIVATE_ALLOWED_CIDRS.*\/129/));
+  it.each(['10.0.0.0/0024', '10.0.0.0/+8', 'fd00::/0128', '10.0.0.0/8/8', ' /8'])(
+    'CIDR rifiutato dal parser di runtime (%s) -> errore all\'avvio',
+    (c) => bad({ EGRESS_INTERNAL_ALLOW: `10.20.0.0/16,${c}` }, /EGRESS_INTERNAL_ALLOW.*CIDR non valido/),
+  );
+  it.each(['0.0.0.0/0', '::/0', '10.0.0.0/0'])('TRUSTED_PROXY_CIDRS: %s (prefisso /0) -> errore', (c) =>
+    bad({ TRUSTED_PROXY_CIDRS: `10.0.0.0/8,${c}` }, /TRUSTED_PROXY_CIDRS.*\/0/));
   it('IP senza prefisso -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.1' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.1/));
   it('EGRESS_INTERNAL_ALLOW: IP senza prefisso -> errore', () =>
     bad({ EGRESS_INTERNAL_ALLOW: '10.0.0.5' }, /EGRESS_INTERNAL_ALLOW.*10\.0\.0\.5/));

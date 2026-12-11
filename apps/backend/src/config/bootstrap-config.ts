@@ -1,5 +1,5 @@
-import { BlockList, isIP } from 'node:net';
 import { KID_PATTERN } from '../crypto/key-id.js';
+import { cidrBlockList, parseCidr } from '../http/client-ip.js';
 
 export type Role = 'public' | 'private' | 'admin';
 
@@ -83,26 +83,43 @@ function parsePort(env: NodeJS.ProcessEnv, name: string, fallback: number | null
   return n;
 }
 
-function validateCidr(name: string, cidr: string): void {
-  const [addr, prefix, ...rest] = cidr.split('/');
-  const family = isIP(addr ?? '');
-  if (family === 0 || prefix === undefined || rest.length > 0 || !/^\d+$/.test(prefix)) {
-    fail(`${name}: CIDR non valido "${cidr}"`);
+/**
+ * Stesso parser e stessa BlockList usati a runtime (client-ip.ts): un valore
+ * accettato qui non puo' far fallire ogni richiesta dopo l'avvio.
+ * `rejectCatchAll`: prefisso /0 rifiutato (fidarsi di tutti = XFF falsificabile).
+ */
+function cidrList(env: NodeJS.ProcessEnv, name: string, rejectCatchAll = false): string[] {
+  const items = list(env, name);
+  for (const c of items) {
+    let prefix: number;
+    try {
+      prefix = parseCidr(c).prefix;
+      cidrBlockList([c]);
+    } catch {
+      fail(`${name}: CIDR non valido "${c}"`);
+    }
+    if (rejectCatchAll && prefix === 0) fail(`${name}: "${c}" ammette qualunque indirizzo (prefisso /0), non consentito`);
   }
-  const max = family === 4 ? 32 : 128;
-  if (Number(prefix) > max) fail(`${name}: prefisso CIDR non valido "${cidr}"`);
-  // Verifica finale con la stessa implementazione usata a runtime.
-  try {
-    new BlockList().addSubnet(addr, Number(prefix), family === 4 ? 'ipv4' : 'ipv6');
-  } catch {
-    fail(`${name}: CIDR non valido "${cidr}"`);
-  }
+  return items;
 }
 
-function cidrList(env: NodeJS.ProcessEnv, name: string): string[] {
-  const items = list(env, name);
-  for (const c of items) validateCidr(name, c);
-  return items;
+/** Password Postgres di .env.example: in production mai in uso. */
+const EXAMPLE_DB_PASSWORDS: ReadonlySet<string> = new Set(['varcopa_dev_password']);
+
+function databaseUrl(env: NodeJS.ProcessEnv, isProd: boolean): string {
+  const url = required(env, 'DATABASE_URL');
+  if (isProd) {
+    let password = '';
+    try {
+      password = decodeURIComponent(new URL(url).password);
+    } catch {
+      // URL non analizzabile: lo segnala il driver alla connessione (il valore non va nei log).
+    }
+    if (EXAMPLE_DB_PASSWORDS.has(password)) {
+      fail('DATABASE_URL: password Postgres di esempio non ammessa in production (openssl rand -hex 24)');
+    }
+  }
+  return url;
 }
 
 function parseEncryption(env: NodeJS.ProcessEnv, isProd: boolean): BootstrapConfig['encryption'] {
@@ -199,10 +216,10 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
     encryption,
     sessionKey,
     adminOrigin,
-    trustedProxyCidrs: cidrList(env, 'TRUSTED_PROXY_CIDRS'),
+    trustedProxyCidrs: cidrList(env, 'TRUSTED_PROXY_CIDRS', true),
     privateAllowedCidrs: cidrList(env, 'PRIVATE_ALLOWED_CIDRS'),
     egressInternalAllow: cidrList(env, 'EGRESS_INTERNAL_ALLOW'),
-    databaseUrl: required(env, 'DATABASE_URL'),
+    databaseUrl: databaseUrl(env, isProd),
     redisUrl: required(env, 'REDIS_URL'),
     ldap: {
       url: ldapHost,
