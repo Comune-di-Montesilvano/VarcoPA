@@ -19,6 +19,8 @@ describe('resolveClientIp', () => {
     expect(resolveClientIp('::ffff:10.0.0.2', '198.51.100.7', ['10.0.0.0/8'])).toBe('198.51.100.7');
     expect(resolveClientIp('::ffff:203.0.113.9', '1.2.3.4', ['10.0.0.0/8'])).toBe('203.0.113.9');
   });
+  it('zone id di una voce XFF scritta dal client rimosso', () =>
+    expect(resolveClientIp('10.0.0.2', 'fe80::1%evil<script>', ['10.0.0.0/8'])).toBe('fe80::1'));
   it('CIDR IPv6', () =>
     expect(resolveClientIp('fd00::1', '2001:db8::7, fd00::2', ['fd00::/8'])).toBe('2001:db8::7'));
 });

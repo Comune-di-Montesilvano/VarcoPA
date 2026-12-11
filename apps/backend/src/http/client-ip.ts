@@ -41,7 +41,7 @@ function isTrusted(ip: string, list: BlockList): boolean {
  * (scritto da un proxy fidato), mai un valore arbitrario del client.
  */
 export function resolveClientIp(peer: string, xff: string | undefined, trustedCidrs: string[]): string {
-  const peerIp = normalize(peer);
+  const peerIp = normalize(withoutZone(peer));
   if (trustedCidrs.length === 0) return peerIp;
   const list = trustedList(trustedCidrs);
   if (!isTrusted(peerIp, list)) return peerIp;
@@ -52,8 +52,9 @@ export function resolveClientIp(peer: string, xff: string | undefined, trustedCi
     .filter((s) => s.length > 0);
   let candidate = peerIp;
   for (let i = hops.length - 1; i >= 0; i--) {
-    const hop = normalize(hops[i] ?? '');
-    if (!isIPv4(hop) && !isIPv6(withoutZone(hop))) break;
+    // Zone id rimosso: la voce e' scritta dal client, mai copiarne il testo libero.
+    const hop = normalize(withoutZone(hops[i] ?? ''));
+    if (!isIPv4(hop) && !isIPv6(hop)) break;
     if (!isTrusted(hop, list)) return hop;
     candidate = hop;
   }

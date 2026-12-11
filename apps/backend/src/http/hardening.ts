@@ -32,8 +32,8 @@ function allowedMethods(role: Role | 'public+private'): readonly string[] {
 
 /**
  * Hardening di ogni listener, da chiamare prima di init() (i middleware
- * precedono cosi' tutte le route). Ordine: request-target (400) → metodi
- * (405) → body limit 64kb → header di sicurezza → req.clientIp.
+ * precedono cosi' tutte le route). Ordine: req.clientIp → request-target
+ * (400) → metodi (405) → body limit 64kb → header di sicurezza.
  * onReject e' chiamato su 400 di path, 405 e 404 finale di routing.
  */
 export function applyHardening(
@@ -45,6 +45,18 @@ export function applyHardening(
   const methods = allowedMethods(role);
   const allowHeader = methods.join(', ');
   const trusted = cfg.trustedProxyCidrs;
+
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    // Primo: ogni rifiuto notificato a onReject ha gia' req.clientIp.
+    // Socket gia' chiuso: nessun peer; 0.0.0.0 tiene valido l'input di truncateIp.
+    const xff = req.headers['x-forwarded-for'];
+    req.clientIp = resolveClientIp(
+      req.socket.remoteAddress ?? '0.0.0.0',
+      Array.isArray(xff) ? xff.join(',') : xff,
+      trusted,
+    );
+    next();
+  });
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     // originalUrl e' la request-target grezza di Node: nessuna decodifica prima di qui.
@@ -73,17 +85,6 @@ export function applyHardening(
 
   app.use((_req: Request, res: Response, next: NextFunction) => {
     setSecurityHeaders(res);
-    next();
-  });
-
-  app.use((req: Request, _res: Response, next: NextFunction) => {
-    // Socket gia' chiuso: nessun peer; 0.0.0.0 tiene valido l'input di truncateIp.
-    const xff = req.headers['x-forwarded-for'];
-    req.clientIp = resolveClientIp(
-      req.socket.remoteAddress ?? '0.0.0.0',
-      Array.isArray(xff) ? xff.join(',') : xff,
-      trusted,
-    );
     next();
   });
 

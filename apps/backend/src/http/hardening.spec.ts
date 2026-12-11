@@ -11,6 +11,7 @@ import {
   NotFoundException,
   Post,
   Req,
+  Logger,
   type INestApplication,
 } from '@nestjs/common';
 import type { Request } from 'express';
@@ -140,6 +141,12 @@ describe('applyHardening (listener public)', () => {
     expect(req.originalUrl).toBe('/public/%2e%2e/ping');
   });
 
+  it.each(['/public/%01', '/public/%c0%ae', '/public/x#frag'])('request line grezza %s → 400 bad_path', async (target) => {
+    const res = await rawRequest(server, target);
+    expect(res.status).toBe(400);
+    expect(onReject).toHaveBeenCalledWith(expect.anything(), 400, 'bad_path');
+  });
+
   it.each(['/public\\ping', '/public/./ping', '/public/%2fping', 'http://evil/public/ping', '/public/ping;x'])(
     'request line grezza %s → 400',
     async (target) => {
@@ -168,6 +175,25 @@ describe('applyHardening (listener public)', () => {
     const res = await request(server).get('/public/missing').expect(404);
     expect(JSON.stringify(res.body)).not.toContain('dettaglio interno');
     expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('onReject riceve req.clientIp gia\' risolto anche su 400 e 405', async () => {
+    await request(server).get('/public//ping').set('X-Forwarded-For', '198.51.100.7').expect(400);
+    await request(server).post('/public/ping').set('X-Forwarded-For', '198.51.100.8').expect(405);
+    const ips = onReject.mock.calls.map(([req]) => (req as Request).clientIp);
+    expect(ips).toEqual(['198.51.100.7', '198.51.100.8']);
+  });
+
+  it('il log dei 5xx non contiene la query string', async () => {
+    const spy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    try {
+      await request(server).get('/public/boom?token=segreto-query').expect(500);
+      const logged = spy.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).toContain('/public/boom');
+      expect(logged).not.toContain('segreto-query');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('errore non espone stack', async () => {

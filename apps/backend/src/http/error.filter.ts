@@ -62,6 +62,12 @@ export function notifyReject(hook: RejectHook | undefined, req: Request, status:
   }
 }
 
+/** Path senza query string: la query puo' contenere chiavi o dati personali. */
+function pathOnly(url: string): string {
+  const q = url.indexOf('?');
+  return q === -1 ? url : url.slice(0, q);
+}
+
 /** Messaggio esplicito solo se l'eccezione porta { errore: string } (opt-in, mai 5xx). */
 function explicitMessage(exception: HttpException): string | undefined {
   const body = exception.getResponse();
@@ -91,7 +97,7 @@ export class JsonErrorFilter implements ExceptionFilter {
 
     if (status >= 500) {
       logger.error(
-        `${req.method} ${req.originalUrl}: ${exception instanceof Error ? (exception.stack ?? exception.message) : String(exception)}`,
+        `${req.method} ${pathOnly(req.originalUrl)}: ${exception instanceof Error ? (exception.stack ?? exception.message) : String(exception)}`,
       );
     }
 
