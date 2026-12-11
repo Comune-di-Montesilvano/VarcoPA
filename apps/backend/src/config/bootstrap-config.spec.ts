@@ -6,8 +6,8 @@ const b64 = (n: number): string => Buffer.alloc(n, 7).toString('base64');
 const validEnv: NodeJS.ProcessEnv = {
   NODE_ENV: 'test',
   PUBLIC_PORT: '8080',
-  PRIVATE_PORT: '8081',
-  ADMIN_PORT: '8082',
+  PRIVATE_PORT: '8090',
+  ADMIN_PORT: '8081',
   APP_ENCRYPTION_KEYS: `k1:${b64(32)},k2:${b64(32)}`,
   APP_ENCRYPTION_ACTIVE_KID: 'k1',
   ADMIN_SESSION_KEY: b64(48),
@@ -28,7 +28,7 @@ const load = (over: NodeJS.ProcessEnv = {}) => loadBootstrapConfig({ ...validEnv
 describe('loadBootstrapConfig', () => {
   it('parsa una configurazione valida', () => {
     const c = load();
-    expect(c.ports).toEqual({ public: 8080, private: 8081, admin: 8082 });
+    expect(c.ports).toEqual({ public: 8080, private: 8090, admin: 8081 });
     expect(c.encryption.keys.get('k1')?.length).toBe(32);
     expect(c.encryption.activeKid).toBe('k1');
     expect(c.sessionKey.length).toBe(48);
@@ -40,14 +40,46 @@ describe('loadBootstrapConfig', () => {
       'CN=VarcoPA-View,OU=G,DC=local': 'viewer',
     });
   });
-  it('rifiuta chiavi di cifratura non da 32 byte', () => expect(() => load({ APP_ENCRYPTION_KEYS: 'k1:' + b64(16) })).toThrow(BootstrapConfigError));
-  it('rifiuta activeKid assente dal keyring', () => expect(() => load({ APP_ENCRYPTION_ACTIVE_KID: 'k9' })).toThrow(/k9/));
-  it('rifiuta ADMIN_SESSION_KEY sotto 48 byte', () => expect(() => load({ ADMIN_SESSION_KEY: b64(32) })).toThrow(BootstrapConfigError));
-  it('in production rifiuta LDAP mock', () => expect(() => load({ NODE_ENV: 'production', LDAP_HOST: 'mock' })).toThrow(/mock/));
-  it('in production rifiuta ldap:// in chiaro', () => expect(() => load({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' })).toThrow(/ldaps/));
-  it('LDAP_HOST=mock fuori da production → ldap.mock true', () => expect(load({ LDAP_HOST: 'mock' }).ldap.mock).toBe(true));
-  it('PRIVATE_PORT vuota → ports.private null', () => expect(load({ PRIVATE_PORT: '' }).ports.private).toBeNull());
-  it('PRIVATE_PORT uguale a PUBLIC_PORT → errore', () => expect(() => load({ PRIVATE_PORT: '8080', PUBLIC_PORT: '8080' })).toThrow());
-  it('ADMIN_PORT uguale a PUBLIC_PORT → errore', () => expect(() => load({ ADMIN_PORT: '8080' })).toThrow());
-  it('CIDR non valido → errore', () => expect(() => load({ TRUSTED_PROXY_CIDRS: '10.0.0.0/33' })).toThrow());
+  const badMsg = (over: NodeJS.ProcessEnv, fragment: string | RegExp): string => {
+    let err: unknown;
+    try {
+      load(over);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(BootstrapConfigError);
+    expect((err as Error).message).toMatch(fragment);
+    return (err as Error).message;
+  };
+  const bad = (over: NodeJS.ProcessEnv, fragment: string | RegExp): void => {
+    badMsg(over, fragment);
+  };
+
+  it('rifiuta chiavi di cifratura non da 32 byte', () => bad({ APP_ENCRYPTION_KEYS: 'k1:' + b64(16) }, /APP_ENCRYPTION_KEYS.*32 byte/));
+  it('rifiuta activeKid assente dal keyring', () => bad({ APP_ENCRYPTION_ACTIVE_KID: 'k9' }, /APP_ENCRYPTION_ACTIVE_KID.*k9/));
+  it('rifiuta ADMIN_SESSION_KEY sotto 48 byte', () => bad({ ADMIN_SESSION_KEY: b64(32) }, /ADMIN_SESSION_KEY.*48 byte/));
+  it('in production rifiuta LDAP mock', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'mock' }, /LDAP_HOST=mock/));
+  it('in production rifiuta ldap:// in chiaro', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' }, /ldaps/));
+  it('LDAP_HOST=mock fuori da production -> ldap.mock true', () => expect(load({ LDAP_HOST: 'mock' }).ldap.mock).toBe(true));
+  it('PRIVATE_PORT vuota -> ports.private null', () => expect(load({ PRIVATE_PORT: '' }).ports.private).toBeNull());
+  it('PRIVATE_PORT uguale a PUBLIC_PORT -> errore', () => bad({ PRIVATE_PORT: '8080', PUBLIC_PORT: '8080' }, /PRIVATE_PORT.*PUBLIC_PORT/));
+  it('ADMIN_PORT uguale a PUBLIC_PORT -> errore', () => bad({ ADMIN_PORT: '8080' }, /ADMIN_PORT/));
+  it('ADMIN_PORT uguale a PRIVATE_PORT -> errore', () => bad({ ADMIN_PORT: '8090' }, /ADMIN_PORT/));
+  it.each(['0', '65536', '80a'])('porta non valida %s -> errore', (p) => bad({ PUBLIC_PORT: p }, /PUBLIC_PORT/));
+  it('CIDR IPv4 con prefisso > 32 -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.0/33' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.0\/33/));
+  it('CIDR IPv6 con prefisso > 128 -> errore', () => bad({ PRIVATE_ALLOWED_CIDRS: 'fd00::/129' }, /PRIVATE_ALLOWED_CIDRS.*\/129/));
+  it('IP senza prefisso -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.1' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.1/));
+  it('base64 non valido -> errore', () => bad({ ADMIN_SESSION_KEY: '!!!not base64!!!' }, /ADMIN_SESSION_KEY.*base64/));
+  it('kid duplicato -> errore', () => bad({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k1:${b64(32)}` }, /duplicato.*k1/));
+  it('LDAP_GROUP_ROLES malformato -> errore', () => bad({ LDAP_GROUP_ROLES: 'CN=x,DC=y=superuser' }, /LDAP_GROUP_ROLES/));
+  it('ADMIN_ORIGIN con path -> errore', () => bad({ ADMIN_ORIGIN: 'https://admin.intranet/panel' }, /ADMIN_ORIGIN/));
+  it('variabile obbligatoria mancante -> errore', () => bad({ DATABASE_URL: undefined }, /DATABASE_URL/));
+  it('NODE_ENV mancante -> errore (nessun default)', () => bad({ NODE_ENV: undefined }, /NODE_ENV/));
+  it('NODE_ENV non valido -> errore', () => bad({ NODE_ENV: 'prod' }, /NODE_ENV.*prod/));
+  it('il messaggio d\'errore non contiene il valore del segreto', () => {
+    const badKey = Buffer.alloc(16, 9).toString('base64');
+    expect(badMsg({ APP_ENCRYPTION_KEYS: `k1:${badKey}` }, /APP_ENCRYPTION_KEYS/)).not.toContain(badKey);
+    const badSession = 'c2VjcmV0LXNlc3Npb24tdG9vLXNob3J0';
+    expect(badMsg({ ADMIN_SESSION_KEY: badSession }, /ADMIN_SESSION_KEY/)).not.toContain(badSession);
+  });
 });

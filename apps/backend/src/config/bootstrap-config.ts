@@ -128,16 +128,17 @@ function parseGroupRoles(env: NodeJS.ProcessEnv): Record<string, 'admin' | 'view
 }
 
 export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
-  const nodeEnv = env['NODE_ENV'] ?? 'development';
+  const nodeEnv = env['NODE_ENV']?.trim();
+  if (!nodeEnv) fail('Variabile d\'ambiente obbligatoria mancante: NODE_ENV (development|test|production)');
   if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
-    fail(`NODE_ENV non valido: "${nodeEnv}"`);
+    fail(`NODE_ENV non valido: "${nodeEnv}" (atteso development|test|production)`);
   }
   const isProd = nodeEnv === 'production';
 
   const ports = {
     public: parsePort(env, 'PUBLIC_PORT', 8080),
     private: parsePort(env, 'PRIVATE_PORT', null),
-    admin: parsePort(env, 'ADMIN_PORT', 8082),
+    admin: parsePort(env, 'ADMIN_PORT', 8081),
   };
   if (ports.private !== null && ports.private === ports.public) {
     fail('PRIVATE_PORT non puo\' coincidere con PUBLIC_PORT (lasciarla vuota per usare la stessa porta)');
