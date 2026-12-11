@@ -56,6 +56,19 @@ export class AccessRuntime {
     return (req, status, kind) => this.observations.recordRejection(req, status, kind, surface);
   }
 
+  /**
+   * Pubblicazione best-effort su Redis (es. access:changed, settings:changed):
+   * senza Redis le cache si riallineano comunque con il refresh periodico.
+   */
+  async publish(channel: string, message: string): Promise<void> {
+    if (!this.deps.redis) return;
+    try {
+      await this.deps.redis.publish(channel, message);
+    } catch (err) {
+      new Logger('AccessRuntime').warn(`${channel} non pubblicato: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   /** Middleware chiavi/CORS/rate limit, solo per i listener che servono /public. */
   publicMiddleware(): RequestHandler {
     return createPublicAccessMiddleware({

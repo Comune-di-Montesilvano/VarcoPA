@@ -4,8 +4,14 @@ import { AdminAuditService } from '../admin/audit/admin-audit.service.js';
 /** Tabella delle righe versionate di ciascun dataset (FK version_id ON DELETE CASCADE). */
 const ROW_TABLES: Readonly<Record<string, string>> = { scuole: 'scuole' };
 
+/** not_found: versione inesistente; conflict: stato che non consente l'operazione. */
+export type DatasetVersionErrorKind = 'not_found' | 'conflict';
+
 export class DatasetVersionError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    public readonly kind: DatasetVersionErrorKind = 'conflict',
+  ) {
     super(message);
     this.name = 'DatasetVersionError';
   }
@@ -163,7 +169,7 @@ export class DatasetVersionsService {
       dataset,
     ]);
     const v = rows[0];
-    if (v === undefined) throw new DatasetVersionError('versione inesistente');
+    if (v === undefined) throw new DatasetVersionError('versione inesistente', 'not_found');
     if (!from.includes(v.status)) throw new DatasetVersionError(`versione in stato ${v.status}: non attivabile`);
 
     const previous = await this.activeIn(m, dataset);
