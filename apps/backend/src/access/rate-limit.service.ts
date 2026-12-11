@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 
-/** Sottoinsieme di ioredis usato: MULTI con INCR + EXPIRE. */
+/** Sottoinsieme di ioredis usato: MULTI con INCR + EXPIRE, DECR per release(). */
 export interface RateLimitPipeline {
   incr(key: string): RateLimitPipeline;
   expire(key: string, seconds: number): RateLimitPipeline;
@@ -8,6 +8,7 @@ export interface RateLimitPipeline {
 }
 export interface RateLimitRedis {
   multi(): RateLimitPipeline;
+  decr(key: string): Promise<number>;
 }
 
 const MEMORY_MAX_BUCKETS = 50_000;
@@ -31,18 +32,39 @@ export class RateLimitService {
 
   /** true se la richiesta rientra nel limite (contata), false se lo supera. */
   async hit(bucket: string, limit: number, windowSec: number): Promise<boolean> {
+    return (await this.acquire(bucket, limit, windowSec)).allowed;
+  }
+
+  /**
+   * Come hit(), ma il conteggio si puo' annullare con release() (una volta
+   * sola, nella stessa finestra e sullo stesso contatore, Redis o memoria). Il
+   * conteggio e' atomico prima dell'operazione: richieste concorrenti non
+   * superano mai il limite (es. login: si conta il tentativo, si annulla se riesce).
+   */
+  async acquire(bucket: string, limit: number, windowSec: number): Promise<{ allowed: boolean; release(): Promise<void> }> {
     const window = Math.floor(this.now() / 1000 / windowSec);
+    let released = false;
+    const once = (fn: () => Promise<void> | void) => async () => {
+      if (released) return;
+      released = true;
+      await fn();
+    };
     if (this.redis) {
+      const redis = this.redis;
       try {
         const key = `${this.prefix}${bucket}:${windowSec}:${window}`;
-        const res = await this.redis.multi().incr(key).expire(key, windowSec + 1).exec();
+        const res = await redis.multi().incr(key).expire(key, windowSec + 1).exec();
         const count = Number(res?.[0]?.[1]);
         if (res === null || res[0]?.[0] || !Number.isFinite(count)) throw new Error('risposta MULTI non valida');
         if (this.redisDown) {
           this.redisDown = false;
           this.logger.log('Redis di nuovo disponibile per il rate limit');
         }
-        return count <= limit;
+        const release = once(async () => {
+          // La chiave e' quella della finestra del conteggio: mai un decremento su una finestra nuova.
+          await redis.decr(key).catch((err: unknown) => this.logger.warn(`rilascio rate limit fallito: ${err instanceof Error ? err.message : String(err)}`));
+        });
+        return { allowed: count <= limit, release };
       } catch (err) {
         if (!this.redisDown) {
           this.redisDown = true;
@@ -50,7 +72,12 @@ export class RateLimitService {
         }
       }
     }
-    return this.memoryHit(bucket, windowSec, window, limit);
+    const allowed = this.memoryHit(bucket, windowSec, window, limit);
+    const release = once(() => {
+      const e = this.memory.get(`${bucket}:${windowSec}`);
+      if (e && e.window === window && e.count > 0) e.count--;
+    });
+    return { allowed, release };
   }
 
   /** Secondi fino alla fine della finestra corrente (header Retry-After). */

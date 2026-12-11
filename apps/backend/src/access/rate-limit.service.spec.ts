@@ -7,6 +7,12 @@ function fakeRedis(behaviour: 'ok' | 'fail'): RateLimitRedis & { counts: Map<str
   const counts = new Map<string, number>();
   return {
     counts,
+    decr: async (k: string) => {
+      if (behaviour === 'fail') throw new Error('Stream isn\'t writeable');
+      const n = (counts.get(k) ?? 0) - 1;
+      counts.set(k, n);
+      return n;
+    },
     multi() {
       let key = '';
       const p: RateLimitPipeline = {
@@ -46,6 +52,34 @@ describe('RateLimitService', () => {
     expect(await svc.hit('b', 1, 60)).toBe(false);
     t += 60_000;
     expect(await svc.hit('b', 1, 60)).toBe(true);
+  });
+
+  it('acquire/release: il conteggio annullato libera il posto (Redis, Redis giu\', memoria)', async () => {
+    for (const redis of [fakeRedis('ok'), fakeRedis('fail'), null]) {
+      const svc = new RateLimitService(redis, () => T0);
+      const a = await svc.acquire('b', 2, 60);
+      const b = await svc.acquire('b', 2, 60);
+      expect([a.allowed, b.allowed]).toEqual([true, true]);
+      expect((await svc.acquire('b', 2, 60)).allowed).toBe(false);
+      await a.release();
+      await a.release(); // idempotente: un solo decremento
+      // 3 conteggi - 1 rilascio = 2: il prossimo supera ancora il limite.
+      expect((await svc.acquire('b', 3, 60)).allowed).toBe(true);
+      expect((await svc.acquire('b', 3, 60)).allowed).toBe(false);
+    }
+  });
+
+  it('release dopo il cambio di finestra non tocca la finestra nuova', async () => {
+    let t = T0;
+    for (const redis of [fakeRedis('ok'), null]) {
+      t = T0;
+      const svc = new RateLimitService(redis, () => t);
+      const a = await svc.acquire('b', 1, 60);
+      t += 60_000;
+      expect((await svc.acquire('b', 1, 60)).allowed).toBe(true);
+      await a.release();
+      expect((await svc.acquire('b', 1, 60)).allowed).toBe(false);
+    }
   });
 
   it('retryAfter = secondi alla fine della finestra (min 1)', () => {
