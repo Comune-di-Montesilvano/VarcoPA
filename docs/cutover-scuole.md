@@ -12,19 +12,21 @@ Da fare una volta, sul server di produzione (Podman rootless, stack Portainer da
 - [ ] **`IMAGE_TAG` fissato a un tag di release** (`vX.Y.Z`), mai `latest`; prima di ogni aggiornamento `CONTAINER_CLI=podman scripts/verify-images.sh <tag>`.
 - [ ] **Segreti generati** con i comandi di `.env.example` (`APP_ENCRYPTION_KEYS`, `ADMIN_SESSION_KEY`, password Postgres); mai i valori di esempio (il backend li rifiuta in production).
 - [ ] **`ADMIN_ORIGIN`** = URL **https** da cui si apre la console (cookie di sessione `Secure`); il proxy TLS davanti alla console imposta `X-Forwarded-Proto: https`.
-- [ ] **Porta pubblica solo verso il proxy** (spec §5.4.5): `PUBLISH_ADDR` = l'indirizzo del host su cui il reverse proxy raggiunge VarcoPA, e solo quello (il default `127.0.0.1` va bene solo se il proxy gira sullo stesso host); `ADMIN_PUBLISH_ADDR` = l'indirizzo da cui la raggiunge il proxy TLS della console (LAN/VPN). Mai `0.0.0.0`; in alternativa firewall del host che ammette solo il proxy. Verifica: dal proxy `curl -i http://<PUBLISH_ADDR>:<PUBLIC_PORT_HOST>/public/healthz` → `204`, da un'altra macchina della LAN connessione rifiutata.
+- [ ] **Porta pubblica solo verso il proxy** (spec §5.4.5): `PUBLISH_ADDR` = l'indirizzo del host su cui il reverse proxy raggiunge VarcoPA, e solo quello (il default `127.0.0.1` va bene solo se il proxy gira sullo stesso host); `ADMIN_PUBLISH_ADDR` = l'indirizzo da cui la raggiunge il proxy TLS della console (LAN/VPN). Mai `0.0.0.0`. Attenzione: se il proxy gira su un altro host, `PUBLISH_ADDR` è un indirizzo LAN del host e la porta è raggiungibile da **qualunque** macchina di quella rete: il bind da solo non basta, serve una **regola del firewall del host** che sulla porta `PUBLIC_PORT_HOST` ammette solo l'IP del proxy (e su `ADMIN_PORT_HOST` solo il proxy TLS della console). Senza firewall un client della LAN che arriva direttamente sulla porta, attraverso un peer fidato (es. il gateway della rete del compose con rootlessport), può anche falsificare `X-Forwarded-For`. Verifica: dal proxy `curl -i "http://${PUBLISH_ADDR}:${PUBLIC_PORT_HOST}/public/healthz"` → `204`; da un'altra macchina della LAN connessione rifiutata o in timeout (lo garantisce il firewall, non il bind).
 - [ ] **Listener admin mai pubblicato**: sul host sono in ascolto solo `PUBLISH_ADDR:PUBLIC_PORT_HOST` (listener pubblico) e `ADMIN_PUBLISH_ADDR:ADMIN_PORT_HOST` (console, solo LAN/VPN). Verifica: `ss -ltnp` sul host e `podman port <container backend>` (solo `8080/tcp`).
 - [ ] **IP sorgente dietro Podman rootless** (spec §5.4.5). Il backend vede come peer TCP del listener pubblico:
   - con **pasta** (default di Podman 5) l'IP reale del proxy;
   - con **rootlessport / slirp4netns** un indirizzo del gateway della rete del compose, uguale per tutti i client.
 
-  Verifica: `podman info --format '{{.Host.RootlessNetworkCmd}}'` e `podman network inspect varcopa_varcopa-net` (subnet e gateway); poi una chiamata a `/public/scuole` **senza chiave** attraverso il proxy, da un IP noto, e lettura della riga in *Accessi non autorizzati* (IP troncato). Impostare `TRUSTED_PROXY_CIDRS` con il solo peer osservato (IP del proxy `/32`, oppure la subnet della rete del compose se il peer è il gateway), più il nginx di `frontend-admin` per il listener admin (subnet di `varcopa_varcopa-net`). **Mai `0.0.0.0/0`**. Se il peer è il gateway, rate limit e statistiche per IP valgono solo grazie a `X-Forwarded-For` del proxy: annotarlo.
+  Verifica: `podman info --format '{{.Host.RootlessNetworkCmd}}'` e `podman network inspect varcopa_varcopa-net` (subnet e gateway); poi una chiamata a `/public/scuole` **senza chiave** attraverso il proxy, da un IP noto, e lettura della riga in *Accessi non autorizzati* (IP troncato). Impostare `TRUSTED_PROXY_CIDRS` con il solo peer osservato (IP del proxy `/32`, oppure la subnet della rete del compose se il peer è il gateway), più il nginx di `frontend-admin` per il listener admin (subnet di `varcopa_varcopa-net`) e il **proxy TLS della console** (il suo IP `/32`, come lo vede il nginx: senza, tutti gli admin hanno lo stesso IP e cinque password sbagliate di uno bloccano i login per 15 minuti a tutti). **Mai `0.0.0.0/0`** (un prefisso `/0` è rifiutato all'avvio). Se il peer è il gateway, rate limit e statistiche per IP valgono solo grazie a `X-Forwarded-For` del proxy: annotarlo.
+
+  All'avvio il backend scrive nel log la configurazione effettiva (`proxy fidati (TRUSTED_PROXY_CIDRS): …`); in production con lista vuota scrive due avvisi `*** ATTENZIONE …` (listener pubblico e admin). Verifica: `podman logs <container backend> 2>&1 | grep -i 'proxy fidati\|ATTENZIONE'` mostra la lista attesa e nessun avviso.
 - [ ] **Default route dei container su due reti**: `backend` (rete dati `internal` + `varcopa-net`) e `worker` (rete dati + `varcopa-worker`) devono uscire dalla rete esterna (netavark). Verifica: `podman exec <container> ip route` mostra `default via` il gateway della rete esterna, non della rete dati; in pratica il primo import MIUR riesce (worker) e il login LDAP riesce (backend).
 - [ ] Volume della CA LDAP preparato (`.env.example`, `LDAP_CA_FILE`) e login admin LDAP riuscito con un utente di un gruppo `admin`.
 
 ### Porta durante il cutover
 
-Il vecchio container occupa la porta **20001** del host e deve restare acceso (e poi fermo ma non rimosso) durante il cutover: VarcoPA gira per **tutto il cutover** con `PUBLIC_PORT_HOST=20003` e il proxy viene puntato su `<PUBLISH_ADDR>:20003` per tutti e quattro i path (`/public` e `/private` al passo 2, `/scuole.php` e `/api/scuole.php` al passo 4). Nessun cambio di porta durante il cutover (sarebbe un disservizio di `/public`). Dopo la dismissione del vecchio container restare su 20003 va bene; spostarsi su 20001 è facoltativo e richiede una finestra concordata con il gestore del proxy (redeploy con `PUBLIC_PORT_HOST=20001` e cambio di destinazione dei quattro path nello stesso momento).
+Il vecchio container occupa la porta **20001** del host e deve restare acceso (e poi fermo ma non rimosso) durante il cutover: VarcoPA gira per **tutto il cutover** con `PUBLIC_PORT_HOST=20003` (il default del compose, 20001, collide con il vecchio container: impostarla sempre) e il proxy viene puntato su `PUBLISH_ADDR:20003` per tutti e quattro i path (`/public` e `/private` al passo 2, `/scuole.php` e `/api/scuole.php` al passo 4). Nessun cambio di porta durante il cutover (sarebbe un disservizio di `/public`). Dopo la dismissione del vecchio container restare su 20003 va bene; spostarsi su 20001 è facoltativo e richiede una finestra concordata con il gestore del proxy (redeploy con `PUBLIC_PORT_HOST=20001` e cambio di destinazione dei quattro path nello stesso momento).
 
 ## 1. VarcoPA in esercizio, dati e chiave del sito
 
@@ -40,8 +42,12 @@ Con `scripts/compare/compare-legacy.mjs` (Node puro, nessuna dipendenza) contro 
 ```bash
 # sul host di produzione, dalla cartella del repo. Niente Node sull'host: il Node
 # dell'immagine backend gia' verificata (verify-images.sh) e in esercizio.
-# stessi valori delle variabili dello stack Portainer
-IMAGE_TAG=vX.Y.Z PUBLISH_ADDR=<indirizzo verso il proxy> PUBLIC_PORT_HOST=20003
+# stessi valori delle variabili dello stack Portainer: impostarli PRIMA, es.
+#   IMAGE_TAG=v1.2.3; PUBLISH_ADDR=192.0.2.10; PUBLIC_PORT_HOST=20003
+# (i controlli :? sotto fermano il comando se una variabile non e' impostata)
+: "${IMAGE_TAG:?impostare IMAGE_TAG (tag di release in esercizio)}"
+: "${PUBLISH_ADDR:?impostare PUBLISH_ADDR (indirizzo del host verso il proxy)}"
+: "${PUBLIC_PORT_HOST:?impostare PUBLIC_PORT_HOST (20003 durante il cutover)}"
 read -rs VARCOPA_API_KEY; export VARCOPA_API_KEY
 podman run --rm --network host --entrypoint node -e VARCOPA_API_KEY \
   -v "$PWD/scripts/compare:/compare:ro" \
@@ -81,7 +87,14 @@ Limiti noti del proxy, da tenere presenti nelle verifiche: **sostituisce il body
 
 1. [ ] **Passi 0–2 completati**: VarcoPA in esercizio, primo import riuscito, confronto dal vivo con exit 0, chiave del sito creata.
 2. [ ] **Proxy: `/public` e `/private` verso VarcoPA.** Il vecchio container resta acceso e continua a servire `/scuole.php`.
-   Verifica: `curl -i https://api.comune.montesilvano.pe.it/public/healthz` → `204`; `curl -i -H "X-Api-Key: $VARCOPA_API_KEY" -H "Origin: https://www.comune.montesilvano.pe.it" "https://api.comune.montesilvano.pe.it/public/scuole?citta=MONTESILVANO"` → `200` con un array e `Access-Control-Allow-Origin`. Ripetere qui la verifica dell'IP sorgente del passo 0 attraverso il proxy.
+   Verifica: `curl -i https://api.comune.montesilvano.pe.it/public/healthz` → `204`; `curl -i -H "X-Api-Key: $VARCOPA_API_KEY" -H "Origin: https://www.comune.montesilvano.pe.it" "https://api.comune.montesilvano.pe.it/public/scuole?citta=MONTESILVANO"` → `200` con un array e `Access-Control-Allow-Origin`.
+
+   **Go/no-go sull'IP dei client (obbligatorio prima del passo 3).** I limiti di frequenza sono per IP (/24): 120 richieste/minuto per chiave e 60 senza chiave, valori fissi in questa versione (configurabili dalla console in una fase successiva). Se VarcoPA non distingue i client, tutto il sito condivide **un solo** limite e nei periodi di iscrizione il form riceve `429`. Verifica:
+   - da **due reti diverse** (es. un PC del Comune e uno smartphone in 4G), una chiamata **senza chiave** a `https://api.comune.montesilvano.pe.it/public/scuole` ciascuna;
+   - in *Accessi non autorizzati* le due righe devono avere **IP troncati diversi**, corrispondenti alle reti di partenza, e **mai** il /24 del proxy o del gateway della rete del compose;
+   - il log di avvio del backend non contiene avvisi `ATTENZIONE` su `TRUSTED_PROXY_CIDRS`.
+
+   **No-go** se le righe mostrano lo stesso IP (del proxy o del gateway): non si procede al passo 3 finché `TRUSTED_PROXY_CIDRS` non è corretto e il proxy non aggiunge `X-Forwarded-For`. Se il proxy non lo invia, chiederlo al gestore (testo della sezione 3 di questa pagina); senza `X-Forwarded-For` il cutover non è sicuro.
 3. [ ] **Form del sito aggiornati** dalla redazione: Data Source URL `https://api.comune.montesilvano.pe.it/public/scuole`, header `X-Api-Key` con la chiave del sito (configurazione completa nel README, «Configurazione di un componente Select di form.io»). Verifica: ogni form carica l'elenco dal dominio del sito, nessun errore CORS nella console del browser, nessuna nuova riga per l'origine del sito in *Accessi non autorizzati*.
 4. [ ] **Proxy: `/scuole.php` e `/api/scuole.php` verso VarcoPA** (risposta `410` + registrazione). **Vecchio container spento ma non rimosso** (vedi Rollback). VarcoPA resta su 20003: nessun cambio di porta.
    Verifica: `curl -i https://api.comune.montesilvano.pe.it/scuole.php` → `410`; la chiamata compare in *Client legacy*.

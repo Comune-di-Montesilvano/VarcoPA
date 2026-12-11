@@ -7,8 +7,9 @@ name: varcopa
 #
 # Porte sull'host (spec §5.1):
 # - backend: SOLO il listener pubblico 8080, su ${PUBLISH_ADDR}:${PUBLIC_PORT_HOST}
-#   (default 127.0.0.1:20001, la porta del vecchio container: il proxy esterno
-#   non cambia destinazione). Il listener admin 8081 non e' MAI pubblicato.
+#   (default 127.0.0.1:20001; durante il cutover da scuole.php la 20001 e' del
+#   vecchio container: PUBLIC_PORT_HOST=20003 e il proxy punta li', vedi
+#   docs/cutover-scuole.md). Il listener admin 8081 non e' MAI pubblicato.
 # - frontend-admin: console admin su ${ADMIN_PUBLISH_ADDR}:${ADMIN_PORT_HOST}
 #   (default 127.0.0.1:20002); il suo nginx raggiunge backend:8081 sulla rete interna.
 # - postgres, redis, worker: nessuna porta.
