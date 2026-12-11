@@ -30,7 +30,7 @@ class AdminFeature {}
 
 const destroy = vi.fn();
 const fakeDs = { destroy } as unknown as DataSource;
-const cfg = { adminOrigin: 'https://admin.example' } as BootstrapConfig;
+const cfg = { adminOrigin: 'https://admin.example', trustedProxyCidrs: [] as string[] } as BootstrapConfig;
 
 describe('SharedModule', () => {
   it('la stessa istanza di DataSource e config arriva a ogni listener e chiudere un listener non la distrugge', async () => {
