@@ -133,7 +133,7 @@ export function Access() {
         {data && data.items.length === 0 && <p className="empty">Nessuna richiesta registrata con questi filtri.</p>}
         {data && data.items.length > 0 && (
           <div className="table-wrap" aria-busy={loading}>
-            <ObservationsTable items={data.items} caption="Accessi non autorizzati" columns="access" />
+            <ObservationsTable items={data.items} caption="Accessi non autorizzati" />
           </div>
         )}
       </div>

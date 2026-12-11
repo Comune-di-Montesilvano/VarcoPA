@@ -39,7 +39,8 @@ RUN apk upgrade --no-cache
 USER 101
 # Porta del listener admin del backend (sovrascrivibile dal compose).
 ENV ADMIN_PORT=8081
-COPY --from=build --chown=nginx:nginx /app/apps/frontend-admin/dist /usr/share/nginx/html
+# File statici di root, sola lettura per l'utente nginx.
+COPY --from=build /app/apps/frontend-admin/dist /usr/share/nginx/html
 # Template: 20-envsubst-on-templates.sh lo scrive in /etc/nginx/conf.d/default.conf.
 COPY apps/frontend-admin/nginx/default.conf /etc/nginx/templates/default.conf.template
 COPY apps/frontend-admin/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf

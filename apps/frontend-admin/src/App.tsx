@@ -1,5 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react';
-import { api, type AdminUser } from './api';
+import { api, ApiError, messageOf, type AdminUser } from './api';
+import { Notice } from './components/Notice';
 import { Access } from './pages/Access';
 import { Audit } from './pages/Audit';
 import { Dashboard } from './pages/Dashboard';
@@ -96,20 +97,42 @@ function Shell({ user }: { user: AdminUser }) {
   );
 }
 
+type Boot = 'checking' | 'ready' | { error: string };
+
 export function App() {
   const user = useSession();
-  const [checked, setChecked] = useState(false);
+  const [boot, setBoot] = useState<Boot>('checking');
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setBoot('checking');
     api<AdminUser>('GET', '/auth/me').then(
       (me) => {
         setSession(me);
-        setChecked(true);
+        setBoot('ready');
       },
-      () => setChecked(true),
+      (err: unknown) => {
+        // 401: nessuna sessione → login. Altri errori: il server non risponde,
+        // il login fallirebbe comunque; si mostra l'errore con "Riprova".
+        if (err instanceof ApiError && err.status === 401) setBoot('ready');
+        else setBoot({ error: messageOf(err) });
+      },
     );
-  }, []);
+  }, [attempt]);
 
-  if (!checked) return <p className="boot">Caricamento…</p>;
+  if (boot === 'checking') return <p className="boot">Caricamento…</p>;
+  if (typeof boot === 'object') {
+    return (
+      <main className="login">
+        <div className="login__card">
+          <h1>Server non raggiungibile</h1>
+          <Notice tone="error">{boot.error}</Notice>
+          <button type="button" className="btn btn--primary btn--block" onClick={() => setAttempt((a) => a + 1)}>
+            Riprova
+          </button>
+        </div>
+      </main>
+    );
+  }
   return user ? <Shell user={user} /> : <Login />;
 }

@@ -200,6 +200,8 @@ export interface ObservationAggregate {
   referer: string;
   path: string;
   ipTrunc: string;
+  /** Solo nella vista legacy (e con filtro kind=legacy). */
+  userAgent?: string;
   count: number;
   firstSeen: string;
   lastSeen: string;

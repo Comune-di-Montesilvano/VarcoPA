@@ -37,6 +37,17 @@ describe('App', () => {
     expect(await screen.findByText('credenziali non valide')).toBeInTheDocument();
   });
 
+  it('server non raggiungibile all\'avvio: errore e "Riprova", non il login', async () => {
+    const user = userEvent.setup();
+    mockApi('/api/admin/auth/me', {}, { status: 503 });
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: /server non raggiungibile/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /accedi/i })).toBeNull();
+    mockApi('/api/admin/auth/me', {}, { status: 401 });
+    await user.click(screen.getByRole('button', { name: /riprova/i }));
+    expect(await screen.findByRole('button', { name: /accedi/i })).toBeInTheDocument();
+  });
+
   it('un 401 durante la sessione riporta al login', async () => {
     mockApi('/api/admin/auth/me', { username: 'mario', role: 'admin' });
     mockApi('/api/admin/dashboard', { errore: 'sessione scaduta' }, { status: 401 });

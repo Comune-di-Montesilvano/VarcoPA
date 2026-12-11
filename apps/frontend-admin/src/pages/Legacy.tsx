@@ -8,7 +8,16 @@ import { useCanWrite } from '../session';
 
 type EnrollResult = { record: PublicKeyRecord; token?: string };
 
-function EnrollDialog({ origin, keys, onClose, onDone }: { origin: string; keys: PublicKeyRecord[]; onClose: () => void; onDone: (r: EnrollResult) => void }) {
+interface EnrollDialogProps {
+  origin: string;
+  keys: PublicKeyRecord[];
+  /** Elenco chiavi non caricato: resta solo la nuova chiave. */
+  keysError?: string;
+  onClose: () => void;
+  onDone: (r: EnrollResult) => void;
+}
+
+function EnrollDialog({ origin, keys, keysError, onClose, onDone }: EnrollDialogProps) {
   const id = useId();
   const active = keys.filter((k) => k.status === 'active');
   const [mode, setMode] = useState<'new' | 'existing'>('new');
@@ -47,6 +56,7 @@ function EnrollDialog({ origin, keys, onClose, onDone }: { origin: string; keys:
             <label htmlFor={`${id}-ex`}>Chiave esistente</label>
           </div>
         </fieldset>
+        {keysError && <Notice tone="warn">Chiavi esistenti non disponibili: {keysError}</Notice>}
         {mode === 'new' ? (
           <div className="field">
             <label htmlFor={`${id}-name`}>Nome della nuova chiave</label>
@@ -100,6 +110,8 @@ export function Legacy() {
   };
 
   const items: ObservationAggregate[] = data?.items ?? [];
+  // Il dialogo serve l'elenco delle chiavi: "Censisci" attende il primo caricamento.
+  const keysPending = keys.loading && keys.data === undefined;
   return (
     <section className="page" aria-labelledby="page-title">
       <h1 id="page-title">Client legacy</h1>
@@ -133,6 +145,7 @@ export function Legacy() {
                   <th scope="col">Referer</th>
                   <th scope="col">Path</th>
                   <th scope="col">IP (troncato)</th>
+                  <th scope="col">User agent</th>
                   <th scope="col" className="num">Chiamate</th>
                   <th scope="col">Primo visto</th>
                   <th scope="col">Ultimo visto</th>
@@ -141,18 +154,26 @@ export function Legacy() {
               </thead>
               <tbody>
                 {items.map((o) => (
-                  <tr key={`${o.origin}|${o.referer}|${o.path}|${o.ipTrunc}`}>
+                  <tr key={`${o.origin}|${o.referer}|${o.path}|${o.ipTrunc}|${o.userAgent ?? ''}`}>
                     <td>{o.origin ? <span className="mono cell-wrap">{o.origin}</span> : <span className="muted">nessuna (chiamata da server)</span>}</td>
                     <td>{o.referer ? <span className="mono cell-wrap">{o.referer}</span> : <span className="muted">—</span>}</td>
                     <td className="mono">{o.path}</td>
                     <td className="mono">{o.ipTrunc}</td>
+                    <td>{o.userAgent ? <span className="mono cell-wrap">{o.userAgent}</span> : <span className="muted">—</span>}</td>
                     <td className="num">{fmtInt(o.count)}</td>
                     <td>{fmtDateTime(o.firstSeen)}</td>
                     <td>{fmtDateTime(o.lastSeen)}</td>
                     {canWrite && (
                       <td>
                         {o.origin && (
-                          <button type="button" className="btn btn--small btn--primary" onClick={() => setEnrolling(o.origin)} aria-label={`Censisci ${o.origin}`}>
+                          <button
+                            type="button"
+                            className="btn btn--small btn--primary"
+                            onClick={() => setEnrolling(o.origin)}
+                            aria-label={`Censisci ${o.origin}`}
+                            disabled={keysPending}
+                            title={keysPending ? 'Caricamento delle chiavi in corso' : undefined}
+                          >
                             Censisci
                           </button>
                         )}
@@ -165,8 +186,7 @@ export function Legacy() {
           </div>
         )}
       </div>
-      {enrolling && keys.data && <EnrollDialog origin={enrolling} keys={keys.data} onClose={() => setEnrolling(null)} onDone={onDone} />}
-      {enrolling && !keys.data && keys.error && <Notice tone="error">{keys.error}</Notice>}
+      {enrolling && <EnrollDialog origin={enrolling} keys={keys.data ?? []} keysError={keys.error} onClose={() => setEnrolling(null)} onDone={onDone} />}
       {shown && <TokenDialog keyName={shown.name} token={shown.token} onClose={() => setShown(null)} />}
     </section>
   );

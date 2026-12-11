@@ -9,7 +9,7 @@ describe('Client legacy', () => {
   beforeEach(() => {
     resetApi();
     asAdmin();
-    mockApi('/api/admin/legacy', { items: [observation({ kind: 'legacy', status: 410, path: '/scuole.php' })], truncated: false });
+    mockApi('/api/admin/legacy', { items: [observation({ kind: 'legacy', status: 410, path: '/scuole.php', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })], truncated: false });
     mockApi('/api/admin/public-keys', [KEY_A]);
   });
 
@@ -37,6 +37,19 @@ describe('Client legacy', () => {
     await user.click(within(dialog).getByRole('button', { name: /^censisci$/i }));
     expect(sentBody('/api/admin/legacy/enroll', 'POST')).toEqual({ origin: 'https://altro.example', name: 'Altro sito' });
     expect(await screen.findByDisplayValue(/vpa1p\./)).toBeInTheDocument();
+  });
+
+  it('mostra il user agent del client come testo', async () => {
+    render(<Legacy />);
+    expect(await screen.findByRole('columnheader', { name: /user agent/i })).toBeInTheDocument();
+    expect(screen.getByText('Mozilla/5.0 (X11; Linux x86_64)')).toBeInTheDocument();
+  });
+
+  it('"Censisci" resta disabilitato finche\' le chiavi non sono caricate', async () => {
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input, init) => (input === '/api/admin/public-keys' ? new Promise<Response>(() => {}) : original!(input, init)));
+    render(<Legacy />);
+    expect(await screen.findByRole('button', { name: /censisci https:\/\/altro\.example/i })).toBeDisabled();
   });
 
   it('viewer non vede "Censisci"', async () => {
