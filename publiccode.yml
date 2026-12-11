@@ -7,6 +7,8 @@ publiccodeYmlVersion: "0"
 name: VarcoPA
 url: "https://github.com/Comune-di-Montesilvano/VarcoPA.git"
 landingURL: "https://github.com/Comune-di-Montesilvano/VarcoPA"
+softwareVersion: "v0.1.0"
+releaseDate: "2026-12-11"
 
 platforms:
   - web
