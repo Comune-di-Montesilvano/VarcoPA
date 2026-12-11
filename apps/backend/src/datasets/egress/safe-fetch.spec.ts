@@ -74,6 +74,10 @@ describe('validateSourceUrl', () => {
   );
   it('ammette IP letterale interno se in internalAllow', () =>
     expect(() => validateSourceUrl('https://10.0.0.1/', ['10.0.0.0/8'])).not.toThrow());
+  it.each([['10.0.0.5'], ['intranet.local']])('allowlist malformata %s: EgressError config anche per host non IP', (entry) => {
+    expect(() => validateSourceUrl('https://dati.istruzione.it/x', [entry])).toThrow(expect.objectContaining({ reason: 'config' }));
+    expect(() => validateSourceUrl('https://10.0.0.5/x', [entry])).toThrow(EgressError);
+  });
   it('ammette https pubblico con porta esplicita', () => {
     expect(() => validateSourceUrl('https://dati.istruzione.it/x.json')).not.toThrow();
     expect(() => validateSourceUrl('https://dati.istruzione.it:8443/x.json')).not.toThrow();
@@ -96,6 +100,14 @@ describe('isForbiddenAddress', () => {
     expect(isForbiddenAddress('fd00::5', ['fd00::/64'])).toBe(false);
   });
   it('rifiuta testo non IP', () => expect(isForbiddenAddress('localhost', [])).toBe(true));
+  it.each([['10.0.0.5'], ['intranet.local'], ['10.0.0.0/33'], ['10.0.0.0/'], ['10.0.0.0/8/1'], ['fd00::/129'], ['10.0.0.0/x']])(
+    'allowlist malformata %s: EgressError config, mai allargata',
+    (entry) => {
+      const call = () => isForbiddenAddress('169.254.169.254', [entry]);
+      expect(call).toThrow(EgressError);
+      expect(call).toThrow(expect.objectContaining({ reason: 'config' }));
+    },
+  );
 });
 
 describe('safeFetch', () => {
@@ -139,6 +151,8 @@ describe('safeFetch', () => {
   });
   it('timeout copre anche il body', async () =>
     expect(safeFetch(`${origin}/slow`, { ...allowLocal, timeoutMs: 300 })).rejects.toMatchObject({ reason: 'timeout' }));
+  it('allowlist malformata: config, nessuna connessione', async () =>
+    expect(safeFetch(`${origin}/ok`, { ...allowLocal, internalAllow: ['127.0.0.1'] })).rejects.toMatchObject({ reason: 'config' }));
   it('errore DNS → network', async () =>
     expect(
       safeFetch('https://nx.test/', { ...base, lookup: () => Promise.reject(Object.assign(new Error('x'), { code: 'ENOTFOUND' })) }),

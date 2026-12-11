@@ -1,4 +1,4 @@
-import { BlockList, isIPv4, isIPv6 } from 'node:net';
+import { BlockList, isIP, isIPv4, isIPv6 } from 'node:net';
 
 /** "::ffff:a.b.c.d" (IPv4-mapped) → "a.b.c.d"; altri indirizzi invariati. */
 function normalize(ip: string): string {
@@ -11,7 +11,33 @@ function withoutZone(ip: string): string {
   return i === -1 ? ip : ip.slice(0, i);
 }
 
-/** BlockList per lista di CIDR (anche per egress); memorizzata perche' la lista e' fissa per processo. */
+/** CIDR malformato in una lista di configurazione (mai interpretato in modo permissivo). */
+export class InvalidCidrError extends Error {
+  constructor(public readonly cidr: string) {
+    super(`CIDR non valido "${cidr}"`);
+    this.name = 'InvalidCidrError';
+  }
+}
+
+/**
+ * Parsing stretto "indirizzo/prefisso": indirizzo IP valido, prefisso intero
+ * presente ed entro 32/128. Un prefisso mancante non diventa mai /0.
+ */
+export function parseCidr(cidr: string): { addr: string; prefix: number; type: 'ipv4' | 'ipv6' } {
+  const [addr = '', prefix, ...rest] = cidr.split('/');
+  const family = isIP(addr);
+  if (family === 0 || prefix === undefined || rest.length > 0 || !/^\d{1,3}$/.test(prefix)) {
+    throw new InvalidCidrError(cidr);
+  }
+  const n = Number(prefix);
+  if (n > (family === 4 ? 32 : 128)) throw new InvalidCidrError(cidr);
+  return { addr, prefix: n, type: family === 4 ? 'ipv4' : 'ipv6' };
+}
+
+/**
+ * BlockList per lista di CIDR (proxy fidati, egress); memorizzata perche' la
+ * lista e' fissa per processo. Lancia InvalidCidrError su voci malformate.
+ */
 const blockLists = new WeakMap<readonly string[], BlockList>();
 
 export function cidrBlockList(cidrs: readonly string[]): BlockList {
@@ -19,8 +45,12 @@ export function cidrBlockList(cidrs: readonly string[]): BlockList {
   if (!list) {
     list = new BlockList();
     for (const cidr of cidrs) {
-      const [addr = '', prefix = ''] = cidr.split('/');
-      list.addSubnet(addr, Number(prefix), isIPv4(addr) ? 'ipv4' : 'ipv6');
+      const { addr, prefix, type } = parseCidr(cidr);
+      try {
+        list.addSubnet(addr, prefix, type);
+      } catch {
+        throw new InvalidCidrError(cidr);
+      }
     }
     blockLists.set(cidrs, list);
   }

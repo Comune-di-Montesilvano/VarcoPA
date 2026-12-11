@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveClientIp, truncateIp } from './client-ip.js';
+import { cidrBlockList, InvalidCidrError, resolveClientIp, truncateIp } from './client-ip.js';
 
 describe('resolveClientIp', () => {
   it('peer non fidato: XFF ignorato', () =>
@@ -35,4 +35,17 @@ describe('truncateIp', () => {
   it('IPv4-mapped IPv6 → /24 IPv4', () => expect(truncateIp('::ffff:198.51.100.7')).toBe('198.51.100.0/24'));
   it('::1 → ::/48', () => expect(truncateIp('::1')).toBe('::/48'));
   it('input non valido → errore', () => expect(() => truncateIp('not-an-ip')).toThrow());
+});
+
+describe('cidrBlockList', () => {
+  it('costruisce la lista da CIDR validi', () => {
+    const list = cidrBlockList(['10.0.0.0/8', 'fd00::/8']);
+    expect(list.check('10.1.2.3', 'ipv4')).toBe(true);
+    expect(list.check('169.254.169.254', 'ipv4')).toBe(false);
+    expect(list.check('fd00::1', 'ipv6')).toBe(true);
+  });
+  it.each(['10.0.0.5', 'intranet.local', '10.0.0.0/33', '10.0.0.0/', '/8', '10.0.0.0/8/1', 'fd00::/129', '10.0.0.0/x', '10.0.0.0/ 8', '10.0.0.0/-1'])(
+    'voce malformata %s: InvalidCidrError, mai prefisso 0',
+    (entry) => expect(() => cidrBlockList([entry])).toThrow(InvalidCidrError),
+  );
 });

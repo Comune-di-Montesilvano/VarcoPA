@@ -14,7 +14,7 @@ const validEnv: NodeJS.ProcessEnv = {
   ADMIN_ORIGIN: 'https://varcopa-admin.intranet',
   TRUSTED_PROXY_CIDRS: '10.0.0.0/8,fd00::/8',
   PRIVATE_ALLOWED_CIDRS: '192.168.0.0/16',
-  EGRESS_INTERNAL_ALLOW: 'intranet.local',
+  EGRESS_INTERNAL_ALLOW: '10.20.0.0/16',
   DATABASE_URL: 'postgres://u:p@db:5432/x',
   REDIS_URL: 'redis://redis:6379',
   LDAP_HOST: 'ldaps://dc.local:636',
@@ -69,6 +69,10 @@ describe('loadBootstrapConfig', () => {
   it('CIDR IPv4 con prefisso > 32 -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.0/33' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.0\/33/));
   it('CIDR IPv6 con prefisso > 128 -> errore', () => bad({ PRIVATE_ALLOWED_CIDRS: 'fd00::/129' }, /PRIVATE_ALLOWED_CIDRS.*\/129/));
   it('IP senza prefisso -> errore', () => bad({ TRUSTED_PROXY_CIDRS: '10.0.0.1' }, /TRUSTED_PROXY_CIDRS.*10\.0\.0\.1/));
+  it('EGRESS_INTERNAL_ALLOW: IP senza prefisso -> errore', () =>
+    bad({ EGRESS_INTERNAL_ALLOW: '10.0.0.5' }, /EGRESS_INTERNAL_ALLOW.*10\.0\.0\.5/));
+  it('EGRESS_INTERNAL_ALLOW: hostname -> errore', () =>
+    bad({ EGRESS_INTERNAL_ALLOW: 'intranet.local' }, /EGRESS_INTERNAL_ALLOW.*intranet\.local/));
   it('base64 non valido -> errore', () => bad({ ADMIN_SESSION_KEY: '!!!not base64!!!' }, /ADMIN_SESSION_KEY.*base64/));
   it('kid con caratteri non ammessi -> errore', () =>
     bad({ APP_ENCRYPTION_KEYS: `k|1:${b64(32)}`, APP_ENCRYPTION_ACTIVE_KID: 'k|1' }, /APP_ENCRYPTION_KEYS.*kid/));

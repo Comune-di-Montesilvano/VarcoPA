@@ -179,7 +179,7 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
     adminOrigin,
     trustedProxyCidrs: cidrList(env, 'TRUSTED_PROXY_CIDRS'),
     privateAllowedCidrs: cidrList(env, 'PRIVATE_ALLOWED_CIDRS'),
-    egressInternalAllow: list(env, 'EGRESS_INTERNAL_ALLOW'),
+    egressInternalAllow: cidrList(env, 'EGRESS_INTERNAL_ALLOW'),
     databaseUrl: required(env, 'DATABASE_URL'),
     redisUrl: required(env, 'REDIS_URL'),
     ldap: {

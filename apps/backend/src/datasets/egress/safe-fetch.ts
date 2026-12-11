@@ -1,7 +1,7 @@
 import { promises as dns } from 'node:dns';
 import { request, type RequestOptions } from 'node:https';
 import { BlockList, isIP, isIPv4, isIPv6, type LookupFunction } from 'node:net';
-import { cidrBlockList, ipv6Groups } from '../../http/client-ip.js';
+import { cidrBlockList, InvalidCidrError, ipv6Groups } from '../../http/client-ip.js';
 
 /**
  * Fetch in uscita per i connettori dati (spec §5.4.4). L'URL della fonte e'
@@ -17,7 +17,16 @@ import { cidrBlockList, ipv6Groups } from '../../http/client-ip.js';
  * - i messaggi d'errore non contengono mai il body remoto.
  */
 
-export type EgressReason = 'scheme' | 'resolved_private' | 'redirect' | 'too_large' | 'timeout' | 'http_status' | 'network';
+/** `config`: `internalAllow` malformata (fail closed, nessuna richiesta parte). */
+export type EgressReason =
+  | 'scheme'
+  | 'resolved_private'
+  | 'redirect'
+  | 'too_large'
+  | 'timeout'
+  | 'http_status'
+  | 'network'
+  | 'config';
 
 export class EgressError extends Error {
   constructor(
@@ -105,6 +114,18 @@ function mappedIpv4(ipv6: string): string | undefined {
   return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
 }
 
+/** Allowlist interna; una voce malformata non allarga mai nulla: EgressError('config'). */
+function allowList(internalAllow: readonly string[]): BlockList {
+  try {
+    return cidrBlockList(internalAllow);
+  } catch (err) {
+    if (err instanceof InvalidCidrError) {
+      throw new EgressError('config', `EGRESS_INTERNAL_ALLOW: ${err.message}`);
+    }
+    throw err;
+  }
+}
+
 /**
  * true se l'indirizzo non e' una destinazione ammessa: loopback, privato,
  * link-local, CGNAT, ULA, multicast, riservato, o testo non IP. Un match in
@@ -113,7 +134,7 @@ function mappedIpv4(ipv6: string): string | undefined {
 export function isForbiddenAddress(ip: string, internalAllow: readonly string[]): boolean {
   const zone = ip.indexOf('%');
   const addr = zone === -1 ? ip : ip.slice(0, zone);
-  const allow = cidrBlockList(internalAllow);
+  const allow = allowList(internalAllow);
   if (isIPv4(addr)) return !allow.check(addr, 'ipv4') && denyList.check(addr, 'ipv4');
   if (!isIPv6(addr)) return true;
   const v4 = mappedIpv4(addr);
@@ -146,6 +167,7 @@ function parseTarget(raw: string): Target {
  * salvo `internalAllow`. Porta: 443 di default o esplicita.
  */
 export function validateSourceUrl(url: string, internalAllow: readonly string[] = []): void {
+  allowList(internalAllow);
   const { hostname } = parseTarget(url);
   if (isIP(hostname) !== 0 && isForbiddenAddress(hostname, internalAllow)) {
     throw new EgressError('resolved_private', 'destinazione interna non ammessa');
@@ -190,6 +212,7 @@ function networkError(err: unknown, prefix: string): EgressError {
 export function safeFetch(url: string, opts: SafeFetchOptions): Promise<Buffer> {
   let target: Target;
   try {
+    allowList(opts.internalAllow);
     target = parseTarget(url);
   } catch (err) {
     return Promise.reject(err as Error);
