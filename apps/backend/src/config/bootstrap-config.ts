@@ -94,25 +94,23 @@ function cidrList(env: NodeJS.ProcessEnv, name: string): string[] {
 function parseEncryption(env: NodeJS.ProcessEnv): BootstrapConfig['encryption'] {
   const raw = required(env, 'APP_ENCRYPTION_KEYS');
   const keys = new Map<string, Buffer>();
-  for (const entry of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+  // Nessun messaggio riporta kid o valori: con una voce invertita (`<chiave>:kid`)
+  // il "kid" sarebbe la chiave master. Le voci si identificano per posizione.
+  const entries = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  entries.forEach((entry, i) => {
+    const where = `APP_ENCRYPTION_KEYS: voce ${i + 1}`;
     const idx = entry.indexOf(':');
-    if (idx <= 0) fail(`APP_ENCRYPTION_KEYS: voce non valida (atteso kid:base64)`);
+    if (idx <= 0) fail(`${where} non valida (atteso kid:base64)`);
     const kid = entry.slice(0, idx).trim();
-    if (!KID_PATTERN.test(kid)) {
-      fail(`APP_ENCRYPTION_KEYS: kid "${kid}" non valido (ammessi A-Z a-z 0-9 . _ -, max 64)`);
-    }
-    if (keys.has(kid)) fail(`APP_ENCRYPTION_KEYS: kid duplicato "${kid}"`);
-    const key = decodeBase64('APP_ENCRYPTION_KEYS', entry.slice(idx + 1));
-    if (key.length !== KEY_BYTES) {
-      fail(`APP_ENCRYPTION_KEYS: la chiave "${kid}" deve essere di ${KEY_BYTES} byte (trovati ${key.length})`);
-    }
+    if (!KID_PATTERN.test(kid)) fail(`${where}: kid non valido (ammessi A-Z a-z 0-9 . _ -, max 64; atteso kid:base64)`);
+    if (keys.has(kid)) fail(`${where}: kid duplicato`);
+    const key = decodeBase64(where, entry.slice(idx + 1));
+    if (key.length !== KEY_BYTES) fail(`${where}: la chiave deve essere di ${KEY_BYTES} byte (trovati ${key.length})`);
     keys.set(kid, key);
-  }
+  });
   if (keys.size === 0) fail('APP_ENCRYPTION_KEYS: nessuna chiave definita');
   const activeKid = required(env, 'APP_ENCRYPTION_ACTIVE_KID');
-  if (!keys.has(activeKid)) {
-    fail(`APP_ENCRYPTION_ACTIVE_KID: il kid "${activeKid}" non e' presente in APP_ENCRYPTION_KEYS`);
-  }
+  if (!keys.has(activeKid)) fail("APP_ENCRYPTION_ACTIVE_KID: il kid indicato non e' presente in APP_ENCRYPTION_KEYS");
   return { keys, activeKid };
 }
 

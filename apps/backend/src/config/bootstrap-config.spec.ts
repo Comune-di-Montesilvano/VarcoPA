@@ -49,14 +49,14 @@ describe('loadBootstrapConfig', () => {
     }
     expect(err).toBeInstanceOf(BootstrapConfigError);
     expect((err as Error).message).toMatch(fragment);
-    return (err as Error).message;
+    return `${(err as Error).message}\n${String((err as Error).stack)}`;
   };
   const bad = (over: NodeJS.ProcessEnv, fragment: string | RegExp): void => {
     badMsg(over, fragment);
   };
 
   it('rifiuta chiavi di cifratura non da 32 byte', () => bad({ APP_ENCRYPTION_KEYS: 'k1:' + b64(16) }, /APP_ENCRYPTION_KEYS.*32 byte/));
-  it('rifiuta activeKid assente dal keyring', () => bad({ APP_ENCRYPTION_ACTIVE_KID: 'k9' }, /APP_ENCRYPTION_ACTIVE_KID.*k9/));
+  it('rifiuta activeKid assente dal keyring', () => bad({ APP_ENCRYPTION_ACTIVE_KID: 'k9' }, /APP_ENCRYPTION_ACTIVE_KID.*non e' presente/));
   it('rifiuta ADMIN_SESSION_KEY sotto 48 byte', () => bad({ ADMIN_SESSION_KEY: b64(32) }, /ADMIN_SESSION_KEY.*48 byte/));
   it('in production rifiuta LDAP mock', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'mock' }, /LDAP_HOST=mock/));
   it('in production rifiuta ldap:// in chiaro', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' }, /ldaps/));
@@ -72,7 +72,30 @@ describe('loadBootstrapConfig', () => {
   it('base64 non valido -> errore', () => bad({ ADMIN_SESSION_KEY: '!!!not base64!!!' }, /ADMIN_SESSION_KEY.*base64/));
   it('kid con caratteri non ammessi -> errore', () =>
     bad({ APP_ENCRYPTION_KEYS: `k|1:${b64(32)}`, APP_ENCRYPTION_ACTIVE_KID: 'k|1' }, /APP_ENCRYPTION_KEYS.*kid/));
-  it('kid duplicato -> errore',() => bad({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k1:${b64(32)}` }, /duplicato.*k1/));
+  it('kid duplicato -> errore',() => bad({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k1:${b64(32)}` }, /voce 2: kid duplicato/));
+  describe('voce key:kid invertita non stampa la chiave (messaggio e stack)', () => {
+    // Chiave base64 standard (con '+', '/' o '=') -> fallisce il pattern del kid.
+    const padded = Buffer.alloc(32, 0xfb).toString('base64');
+    // Chiave senza padding e solo alfanumerica -> passa il pattern del kid,
+    // poi "k1" non e' una chiave da 32 byte.
+    const alnum = Buffer.alloc(32, 0x41).toString('base64').replace(/=+$/, '');
+    it.each([
+      ['padded', padded],
+      ['alfanumerica', alnum],
+    ])('%s', (_name, key) => {
+      const msg = badMsg({ APP_ENCRYPTION_KEYS: `${key}:k1` }, /APP_ENCRYPTION_KEYS.*voce 1/);
+      expect(msg).not.toContain(key);
+      expect(msg).not.toContain(key.slice(0, 16));
+    });
+    it('duplicato con kid simile a una chiave', () => {
+      const msg = badMsg({ APP_ENCRYPTION_KEYS: `${alnum}:${b64(32)},${alnum}:${b64(32)}` }, /APP_ENCRYPTION_KEYS/);
+      expect(msg).not.toContain(alnum.slice(0, 16));
+    });
+    it('chiave incollata in APP_ENCRYPTION_ACTIVE_KID', () => {
+      const msg = badMsg({ APP_ENCRYPTION_ACTIVE_KID: padded }, /APP_ENCRYPTION_ACTIVE_KID/);
+      expect(msg).not.toContain(padded.slice(0, 16));
+    });
+  });
   it('LDAP_GROUP_ROLES malformato -> errore', () => bad({ LDAP_GROUP_ROLES: 'CN=x,DC=y=superuser' }, /LDAP_GROUP_ROLES/));
   it('ADMIN_ORIGIN con path -> errore', () => bad({ ADMIN_ORIGIN: 'https://admin.intranet/panel' }, /ADMIN_ORIGIN/));
   it('variabile obbligatoria mancante -> errore', () => bad({ DATABASE_URL: undefined }, /DATABASE_URL/));
