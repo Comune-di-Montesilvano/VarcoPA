@@ -1,0 +1,15 @@
+{
+  "name": "e2e",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Test end-to-end Playwright sullo stack di produzione di prova (solo via e2e/run.sh, vedi README.md)",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  }
+}

@@ -1,0 +1,59 @@
+# Directory di prova e2e. Le @...@ sono sostituite dall'entrypoint con le
+# password random generate da e2e/run.sh. I gruppi seguono gli utenti: l'overlay
+# memberof scrive memberOf sugli utenti all'aggiunta dei gruppi.
+dn: dc=e2e,dc=test
+objectClass: dcObject
+objectClass: organization
+dc: e2e
+o: VarcoPA e2e
+
+dn: ou=people,dc=e2e,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=e2e,dc=test
+objectClass: organizationalUnit
+ou: groups
+
+dn: ou=services,dc=e2e,dc=test
+objectClass: organizationalUnit
+ou: services
+
+# Account di servizio del backend (LDAP_BIND_DN): fuori da LDAP_BASE_DN.
+dn: cn=varcopa-svc,ou=services,dc=e2e,dc=test
+objectClass: person
+cn: varcopa-svc
+sn: varcopa-svc
+userPassword: @SVC_PASSWORD@
+
+dn: uid=e2e-admin,ou=people,dc=e2e,dc=test
+objectClass: inetOrgPerson
+uid: e2e-admin
+cn: E2E Admin
+sn: Admin
+userPassword: @ADMIN_PASSWORD@
+
+dn: uid=e2e-viewer,ou=people,dc=e2e,dc=test
+objectClass: inetOrgPerson
+uid: e2e-viewer
+cn: E2E Viewer
+sn: Viewer
+userPassword: @VIEWER_PASSWORD@
+
+# Utente valido ma senza gruppo mappato: il login deve fallire.
+dn: uid=e2e-nogroup,ou=people,dc=e2e,dc=test
+objectClass: inetOrgPerson
+uid: e2e-nogroup
+cn: E2E Nogroup
+sn: Nogroup
+userPassword: @VIEWER_PASSWORD@
+
+dn: cn=varcopa-admin,ou=groups,dc=e2e,dc=test
+objectClass: groupOfNames
+cn: varcopa-admin
+member: uid=e2e-admin,ou=people,dc=e2e,dc=test
+
+dn: cn=varcopa-viewer,ou=groups,dc=e2e,dc=test
+objectClass: groupOfNames
+cn: varcopa-viewer
+member: uid=e2e-viewer,ou=people,dc=e2e,dc=test

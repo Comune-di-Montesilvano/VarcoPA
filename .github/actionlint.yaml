@@ -1,0 +1,7 @@
+# Configurazione di actionlint (stessa versione usata per validare i workflow: vedi
+# CLAUDE.md). SC2016 e' voluto in tutti gli script: codice JS, jq, GraphQL e markdown tra
+# apici singoli, da NON espandere nella shell.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'SC2016:'

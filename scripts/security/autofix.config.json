@@ -1,0 +1,20 @@
+{
+  "pnpmDirs": ["."],
+  "dockerfiles": {
+    "backend": "apps/backend/Dockerfile",
+    "frontend-admin": "apps/frontend-admin/Dockerfile"
+  },
+  "extraDockerfiles": [
+    "apps/backend/Dockerfile.dev",
+    "apps/frontend-admin/Dockerfile.dev"
+  ],
+  "allowedFiles": [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "package.json",
+    "apps/*/package.json",
+    "apps/*/Dockerfile",
+    "apps/*/Dockerfile.dev"
+  ],
+  "pip": null
+}

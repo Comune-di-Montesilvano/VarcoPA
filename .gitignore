@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.env
+*.local
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+
+# Scratch di tooling locale (ledger Superpowers, store pnpm da container)
+.superpowers/
+.pnpm-store/
+.claude/
+.serena/
+.playwright-mcp/

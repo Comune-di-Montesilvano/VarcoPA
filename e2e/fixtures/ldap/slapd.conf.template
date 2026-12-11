@@ -1,0 +1,42 @@
+# slapd.conf della LDAP di prova e2e. @ROOT_PASSWORD@ e' sostituito
+# dall'entrypoint con LDAP_ROOT_PASSWORD (random, generata da e2e/run.sh).
+include /etc/openldap/schema/core.schema
+include /etc/openldap/schema/cosine.schema
+include /etc/openldap/schema/inetorgperson.schema
+
+modulepath /usr/lib/openldap
+moduleload back_mdb.so
+moduleload memberof.so
+
+pidfile /tmp/ldap/slapd.pid
+argsfile /tmp/ldap/slapd.args
+
+# TLS con la CA di test; TLS 1.2+ (ldaps:// e' l'unico listener di rete).
+TLSCACertificateFile /certs/ca.pem
+TLSCertificateFile /certs/ldap.pem
+TLSCertificateKeyFile /certs/ldap-key.pem
+TLSProtocolMin 3.3
+
+database mdb
+maxsize 16777216
+suffix "dc=e2e,dc=test"
+rootdn "cn=root,dc=e2e,dc=test"
+rootpw @ROOT_PASSWORD@
+directory /tmp/ldap/db
+
+# memberOf calcolato dai groupOfNames (come AD): il backend legge memberOf.
+overlay memberof
+memberof-group-oc groupOfNames
+memberof-member-ad member
+memberof-memberof-ad memberOf
+memberof-refint TRUE
+
+# Password: solo bind. Il resto: in lettura ai soli utenti autenticati
+# (l'account di servizio del backend), mai agli anonimi.
+access to attrs=userPassword
+  by self write
+  by anonymous auth
+  by * none
+access to *
+  by users read
+  by * none

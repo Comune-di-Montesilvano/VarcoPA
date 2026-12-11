@@ -1,0 +1,26 @@
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+WORKDIR /app
+# corepack dal tarball del registry npm, verificato con sha256 (niente `npm install` senza hash).
+ADD --checksum=sha256:9128cfe26aee0c99f4fc68c15c6b8b12309a68be0de2c012cdfea2a463cb722f \
+    https://registry.npmjs.org/corepack/-/corepack-0.36.0.tgz /tmp/corepack.tgz
+RUN mkdir -p /usr/local/lib/node_modules/corepack \
+    && tar -xzf /tmp/corepack.tgz --strip-components=1 -C /usr/local/lib/node_modules/corepack \
+    && rm /tmp/corepack.tgz \
+    && ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+    && corepack enable
+
+# Cache layer: solo i manifesti (prima di COPY . .)
+COPY package.json pnpm-workspace.yaml .npmrc pnpm.yaml pnpm-lock.yaml ./
+# Versione di pnpm dal campo packageManager di package.json (unica fonte, letta anche da CI).
+RUN corepack install
+COPY apps/frontend-admin/package.json ./apps/frontend-admin/
+
+RUN pnpm install --frozen-lockfile --ignore-scripts
+
+COPY tsconfig.base.json ./
+COPY apps/frontend-admin ./apps/frontend-admin
+
+EXPOSE 3000
+WORKDIR /app/apps/frontend-admin
+# Binario diretto: niente deps-check di pnpm all'avvio.
+CMD ["node_modules/.bin/vite"]

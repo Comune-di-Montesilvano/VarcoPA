@@ -1,0 +1,16 @@
+# Eccezioni Trivy motivate e limitate per percorso (usato da security.yml, release.yml,
+# security-autofix.yml e scripts/rebuild-check.sh).
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - "apps/backend/Dockerfile.dev"
+      - "apps/frontend-admin/Dockerfile.dev"
+    statement: >-
+      Immagini solo per sviluppo locale (bind mount + hot-reload, volumi node_modules
+      scritti dal container): root voluto. Le immagini di produzione girano non-root.
+  - id: DS-0002
+    paths:
+      - "e2e/fixtures/ldap/Dockerfile"
+    statement: >-
+      LDAP di prova della suite e2e (e2e/run.sh), mai pubblicato ne' usato in produzione:
+      container usa e getta su una rete compose di test, senza porte sull'host.

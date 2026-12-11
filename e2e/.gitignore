@@ -1,0 +1,5 @@
+# Stato di un run (CA di test, chiavi, password, env file): generato da run.sh, mai committato
+.e2e-state/
+node_modules/
+test-results/
+playwright-report/
