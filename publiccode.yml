@@ -1,0 +1,97 @@
+# publiccode.yml per il catalogo del riuso (developers.italia.it), validato da
+# publiccode-validate.yml. Lo standard non ha un campo "keywords": le parole chiave del
+# progetto (api gateway, pdnd, interoperabilità, open data, once only, form.io) sono nel
+# testo di longDescription, indicizzato dal catalogo.
+publiccodeYmlVersion: "0"
+
+name: VarcoPA
+url: "https://github.com/Comune-di-Montesilvano/VarcoPA.git"
+landingURL: "https://github.com/Comune-di-Montesilvano/VarcoPA"
+
+platforms:
+  - web
+
+categories:
+  - data-collection
+  - it-security
+  - it-management
+
+developmentStatus: beta
+
+softwareType: "standalone/web"
+
+intendedAudience:
+  scope:
+    - local-authorities
+  countries:
+    - IT
+
+description:
+  it:
+    localisedName: VarcoPA – API Gateway e Hub Dati dell'Ente
+    shortDescription: >-
+      Gateway API e hub dati dell'ente: raccoglie una volta i dati (es. anagrafe
+      scuole MIUR) e li distribuisce a sito, moduli form.io e applicativi.
+    longDescription: >-
+      VarcoPA è l'API gateway e l'hub dati unico di un ente locale. Invece di far
+      scaricare a ogni applicativo gli stessi dati, o di dare a ogni applicativo un
+      proprio accesso a sistemi esterni, VarcoPA li raccoglie una volta e li
+      distribuisce a tutti, da un solo punto di configurazione e di controllo.
+
+
+      Espone tre superfici separate: una pubblica (/public) con open data e altri
+      dati non personali per il sito web e i moduli form.io (principio once only: l'utente sceglie la
+      scuola da un elenco invece di digitarne il codice meccanografico), una privata
+      (/private) per gli applicativi interni, e una console di amministrazione mai
+      esposta su Internet, con accesso LDAP/AD. Ogni superficie è un listener
+      distinto e ogni route dichiara la propria superficie: una route privata o
+      amministrativa non è mai raggiungibile dal listener pubblico, anche con un
+      reverse proxy configurato male.
+
+
+      Il primo dataset è l'anagrafe delle scuole MIUR: import pianificato e
+      versionato con controllo di soglia e rollback, endpoint compatibile con lo
+      script legacy che sostituisce, sensore che registra i client rimasti sul
+      vecchio indirizzo. L'accesso pubblico è identificato da chiavi per
+      consumatore (header X-Api-Key) con origini ammesse per chiave, prima in
+      osservazione e poi obbligatorie; ogni chiamata non autorizzata viene
+      registrata con IP troncato.
+
+
+      I segreti a riposo sono cifrati con AES-256-GCM e chiavi derivate con
+      HKDF-SHA-384 da un keyring con rotazione; le chiamate TLS in uscita offrono lo
+      scambio chiavi ibrido post-quantum X25519MLKEM768. Il modello a moduli prevede
+      in seguito il proxy verso PDND e altri sistemi dell'ente (interoperabilità),
+      con autorizzazione per finalità e audit. L'intero stack gira in container (Docker o Podman rootless),
+      con immagini firmate, SBOM e provenance SLSA.
+    features:
+      - Endpoint pubblico dell'anagrafe scuole MIUR per i moduli form.io
+      - Import pianificato e versionato dei dataset con soglia di sicurezza e rollback
+      - Chiavi pubbliche per consumatore (X-Api-Key) con origini CORS ammesse per chiave
+      - Modalità osservazione prima dell'obbligo di chiave, senza interrompere il servizio
+      - Registro degli accessi non autorizzati e dei client legacy, con IP troncato
+      - Superfici pubblica, privata e admin su listener separati, default deny
+      - Console di amministrazione con login LDAP/AD, ruoli e audit delle azioni
+      - Segreti cifrati a riposo (AES-256-GCM, HKDF-SHA-384) con rotazione delle chiavi
+      - TLS in uscita con scambio chiavi ibrido post-quantum (X25519MLKEM768)
+      - Configurazione operativa interamente da interfaccia, senza redeploy
+
+legal:
+  license: EUPL-1.2
+  mainCopyrightOwner: Comune di Montesilvano
+
+maintenance:
+  type: internal
+  contacts:
+    - name: Comune di Montesilvano — Innovazione Tecnologica
+      email: supporto@comune.montesilvano.pe.it
+      affiliation: Comune di Montesilvano
+
+localisation:
+  localisationReady: false
+  availableLanguages:
+    - it
+
+organisation:
+  uri: urn:x-italian-pa:c_f646
+  name: Comune di Montesilvano
