@@ -107,3 +107,22 @@ test('prod compose: healthcheck del backend su GET /public/healthz interno', () 
   assert.match(hc.test.join(' '), /http:\/\/127\.0\.0\.1:8080\/public\/healthz/);
   for (const s of ['postgres', 'redis', 'frontend-admin']) assert.ok(prod.services[s].healthcheck, `${s}: healthcheck`);
 });
+
+test('prod compose: rete dati internal, postgres e redis solo li\'', () => {
+  assert.equal(prod.networks['varcopa-data']?.internal, true);
+  for (const s of ['postgres', 'redis']) assert.deepEqual(prod.services[s].networks, ['varcopa-data'], s);
+  const onData = services.filter(([, s]) => (s.networks ?? []).includes('varcopa-data')).map(([n]) => n).sort();
+  assert.deepEqual(onData, ['backend', 'postgres', 'redis', 'worker']);
+});
+
+test('prod compose: frontend-admin solo sulla rete app condivisa con il backend', () => {
+  assert.deepEqual(prod.services['frontend-admin'].networks, ['varcopa-net']);
+  assert.ok(prod.services.backend.networks.includes('varcopa-net'));
+  assert.notEqual(prod.networks['varcopa-net']?.internal, true);
+  const onApp = services.filter(([, s]) => (s.networks ?? []).includes('varcopa-net')).map(([n]) => n).sort();
+  assert.deepEqual(onApp, ['backend', 'frontend-admin']);
+});
+
+test('prod compose: frontend-admin parte dopo il backend healthy', () => {
+  assert.deepEqual(prod.services['frontend-admin'].depends_on, { backend: { condition: 'service_healthy' } });
+});

@@ -82,7 +82,7 @@ services:
       # Postgres 18+: un solo mount su /var/lib/postgresql, dati in 18/docker.
       - postgres18_data:/var/lib/postgresql
     networks:
-      - varcopa-net
+      - varcopa-data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
@@ -99,7 +99,7 @@ services:
     volumes:
       - redis_data:/data
     networks:
-      - varcopa-net
+      - varcopa-data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -129,6 +129,7 @@ services:
       redis:
         condition: service_healthy
     networks:
+      - varcopa-data
       - varcopa-net
     # Liveness del listener pubblico, dall'interno del container: /public/healthz
     # e' fuori dal prefisso dati, esente da chiave e rate limit, risponde 204.
@@ -143,8 +144,10 @@ services:
   # Worker degli import: stessa immagine e stessa config del backend, ROLE=worker.
   # Nessuna porta. Nessun healthcheck: non ha listener HTTP, e un controllo "il
   # processo node e' vivo" sarebbe sempre vero finche' il container gira (node e'
-  # PID 1); un errore d'avvio o di connessione fa uscire il processo e
-  # restart: unless-stopped lo riavvia.
+  # PID 1). restart: unless-stopped copre solo gli errori d'avvio (config, DB,
+  # migrazioni: il processo esce con 1); un worker avviato che resta bloccato o
+  # perde Redis a runtime non e' rilevato ne' riavviato dal compose: va osservato dai log
+  # e dallo stato degli import nella console admin.
   worker:
     <<: *hardening
     image: ghcr.io/comune-di-montesilvano/varcopa-backend:${IMAGE_TAG:-latest}
@@ -163,7 +166,9 @@ services:
       redis:
         condition: service_healthy
     networks:
-      - varcopa-net
+      - varcopa-data
+      # Egress per scaricare i dataset (la rete dati e' internal).
+      - varcopa-worker
 
   frontend-admin:
     <<: *hardening
@@ -181,8 +186,9 @@ services:
     ports:
       - "${ADMIN_PUBLISH_ADDR:-127.0.0.1}:${ADMIN_PORT_HOST:-20002}:8080"
     depends_on:
+      # Il backend risponde (migrazioni finite) prima di esporre la console.
       backend:
-        condition: service_started
+        condition: service_healthy
     networks:
       - varcopa-net
     healthcheck:
@@ -191,8 +197,17 @@ services:
       timeout: 5s
       retries: 3
 
+# Reti (segmentazione):
+# - varcopa-data (internal, nessun egress): postgres e redis, raggiunti solo da
+#   backend e worker. frontend-admin non vede il database.
+# - varcopa-net: backend e frontend-admin (nginx -> backend:8081); egress del
+#   backend verso l'LDAP.
+# - varcopa-worker: solo egress del worker (download dei dataset).
 networks:
+  varcopa-data:
+    internal: true
   varcopa-net:
+  varcopa-worker:
 
 volumes:
   postgres18_data:

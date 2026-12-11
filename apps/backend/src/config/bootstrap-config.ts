@@ -51,6 +51,20 @@ function decodeBase64(name: string, value: string): Buffer {
   return Buffer.from(v, 'base64');
 }
 
+/**
+ * Placeholder esatti di .env.example e dei default dell'override di sviluppo:
+ * in production non devono mai arrivare in uso.
+ */
+const EXAMPLE_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+  'A'.repeat(76),
+]);
+
+/** Chiave segnaposto: valore di esempio o un solo byte ripetuto (es. tutti zero). */
+function isPlaceholderKey(encoded: string, key: Buffer): boolean {
+  return EXAMPLE_PLACEHOLDERS.has(encoded.trim()) || key.every((b) => b === key[0]);
+}
+
 function list(env: NodeJS.ProcessEnv, name: string, sep = ','): string[] {
   return (env[name] ?? '')
     .split(sep)
@@ -91,7 +105,7 @@ function cidrList(env: NodeJS.ProcessEnv, name: string): string[] {
   return items;
 }
 
-function parseEncryption(env: NodeJS.ProcessEnv): BootstrapConfig['encryption'] {
+function parseEncryption(env: NodeJS.ProcessEnv, isProd: boolean): BootstrapConfig['encryption'] {
   const raw = required(env, 'APP_ENCRYPTION_KEYS');
   const keys = new Map<string, Buffer>();
   // Nessun messaggio riporta kid o valori: con una voce invertita (`<chiave>:kid`)
@@ -104,8 +118,10 @@ function parseEncryption(env: NodeJS.ProcessEnv): BootstrapConfig['encryption'] 
     const kid = entry.slice(0, idx).trim();
     if (!KID_PATTERN.test(kid)) fail(`${where}: kid non valido (ammessi A-Z a-z 0-9 . _ -, max 64; atteso kid:base64)`);
     if (keys.has(kid)) fail(`${where}: kid duplicato`);
-    const key = decodeBase64(where, entry.slice(idx + 1));
+    const encoded = entry.slice(idx + 1);
+    const key = decodeBase64(where, encoded);
     if (key.length !== KEY_BYTES) fail(`${where}: la chiave deve essere di ${KEY_BYTES} byte (trovati ${key.length})`);
+    if (isProd && isPlaceholderKey(encoded, key)) fail(`${where}: chiave segnaposto non ammessa in production (openssl rand -base64 32)`);
     keys.set(kid, key);
   });
   if (keys.size === 0) fail('APP_ENCRYPTION_KEYS: nessuna chiave definita');
@@ -149,17 +165,23 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
     fail('ADMIN_PORT deve essere diversa da PUBLIC_PORT e PRIVATE_PORT');
   }
 
-  const encryption = parseEncryption(env);
+  const encryption = parseEncryption(env, isProd);
 
-  const sessionKey = decodeBase64('ADMIN_SESSION_KEY', required(env, 'ADMIN_SESSION_KEY'));
+  const sessionKeyRaw = required(env, 'ADMIN_SESSION_KEY');
+  const sessionKey = decodeBase64('ADMIN_SESSION_KEY', sessionKeyRaw);
   if (sessionKey.length < SESSION_KEY_MIN_BYTES) {
     fail(`ADMIN_SESSION_KEY: servono almeno ${SESSION_KEY_MIN_BYTES} byte (trovati ${sessionKey.length})`);
+  }
+  if (isProd && isPlaceholderKey(sessionKeyRaw, sessionKey)) {
+    fail('ADMIN_SESSION_KEY: chiave segnaposto non ammessa in production (openssl rand -base64 48)');
   }
 
   const adminOrigin = required(env, 'ADMIN_ORIGIN');
   try {
     const u = new URL(adminOrigin);
     if (u.origin !== adminOrigin) fail('ADMIN_ORIGIN: deve essere un origin (schema://host[:porta]) senza path');
+    // Il cookie di sessione e' Secure: in production la console va servita in HTTPS.
+    if (isProd && u.protocol !== 'https:') fail('In production ADMIN_ORIGIN deve usare https://');
   } catch (e) {
     if (e instanceof BootstrapConfigError) throw e;
     fail(`ADMIN_ORIGIN: URL non valido "${adminOrigin}"`);

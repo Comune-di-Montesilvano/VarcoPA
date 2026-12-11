@@ -27,13 +27,19 @@ x-backend-env: &backend-env
 
 services:
 
+  # La rete dati di produzione e' internal (nessuna porta pubblicabile): in
+  # sviluppo postgres e redis stanno anche su varcopa-net per esporre le porte.
   postgres:
     ports:
       - "5432:5432"
+    networks:
+      - varcopa-net
 
   redis:
     ports:
       - "6379:6379"
+    networks:
+      - varcopa-net
 
   backend:
     image: varcopa/backend:dev

@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { BootstrapConfigError, loadBootstrapConfig } from './bootstrap-config.js';
 
-const b64 = (n: number): string => Buffer.alloc(n, 7).toString('base64');
+// Byte diversi tra loro: in production una chiave di un solo byte ripetuto e' rifiutata.
+const b64 = (n: number, seed = 7): string => Buffer.from(Array.from({ length: n }, (_, i) => (seed + i * 13) & 0xff)).toString('base64');
+const repeated = (n: number, byte = 0): string => Buffer.alloc(n, byte).toString('base64');
+// Placeholder esatti di .env.example (e default dell'override di sviluppo).
+const EXAMPLE_ENCRYPTION_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+const EXAMPLE_SESSION_KEY = 'A'.repeat(76);
 
 const validEnv: NodeJS.ProcessEnv = {
   NODE_ENV: 'test',
@@ -60,6 +65,33 @@ describe('loadBootstrapConfig', () => {
   it('rifiuta ADMIN_SESSION_KEY sotto 48 byte', () => bad({ ADMIN_SESSION_KEY: b64(32) }, /ADMIN_SESSION_KEY.*48 byte/));
   it('in production rifiuta LDAP mock', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'mock' }, /LDAP_HOST=mock/));
   it('in production rifiuta ldap:// in chiaro', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' }, /ldaps/));
+  describe('production: chiavi segnaposto e origin admin', () => {
+    const prod = { NODE_ENV: 'production' };
+    const noValueLeak = (over: NodeJS.ProcessEnv, name: RegExp, secret: string) => {
+      const out = badMsg({ ...prod, ...over }, name);
+      expect(out).not.toContain(secret);
+    };
+    it('configurazione valida accettata', () => expect(load(prod).nodeEnv).toBe('production'));
+    it('rifiuta il placeholder di .env.example in APP_ENCRYPTION_KEYS', () =>
+      noValueLeak({ APP_ENCRYPTION_KEYS: `dev1:${EXAMPLE_ENCRYPTION_KEY}`, APP_ENCRYPTION_ACTIVE_KID: 'dev1' }, /APP_ENCRYPTION_KEYS: voce 1/, EXAMPLE_ENCRYPTION_KEY));
+    it('rifiuta una chiave di cifratura di un solo byte ripetuto (anche non la prima)', () => {
+      const key = repeated(32, 0x5a);
+      noValueLeak({ APP_ENCRYPTION_KEYS: `k1:${b64(32)},k2:${key}` }, /APP_ENCRYPTION_KEYS: voce 2/, key);
+    });
+    it('rifiuta il placeholder di .env.example in ADMIN_SESSION_KEY', () =>
+      noValueLeak({ ADMIN_SESSION_KEY: EXAMPLE_SESSION_KEY }, /ADMIN_SESSION_KEY/, EXAMPLE_SESSION_KEY));
+    it('rifiuta ADMIN_SESSION_KEY di un solo byte ripetuto', () => {
+      const key = repeated(64, 0xff);
+      noValueLeak({ ADMIN_SESSION_KEY: key }, /ADMIN_SESSION_KEY/, key);
+    });
+    it('fuori da production i placeholder restano ammessi (sviluppo)', () => {
+      const c = load({ APP_ENCRYPTION_KEYS: `dev1:${EXAMPLE_ENCRYPTION_KEY}`, APP_ENCRYPTION_ACTIVE_KID: 'dev1', ADMIN_SESSION_KEY: EXAMPLE_SESSION_KEY, NODE_ENV: 'development' });
+      expect(c.sessionKey.length).toBe(57);
+    });
+    it('rifiuta ADMIN_ORIGIN http:', () => bad({ ...prod, ADMIN_ORIGIN: 'http://varcopa-admin.intranet' }, /ADMIN_ORIGIN.*https/));
+    it('fuori da production ADMIN_ORIGIN http: ammesso', () =>
+      expect(load({ ADMIN_ORIGIN: 'http://localhost:3000' }).adminOrigin).toBe('http://localhost:3000'));
+  });
   it('LDAP_HOST=mock fuori da production -> ldap.mock true', () => expect(load({ LDAP_HOST: 'mock' }).ldap.mock).toBe(true));
   it('PRIVATE_PORT vuota -> ports.private null', () => expect(load({ PRIVATE_PORT: '' }).ports.private).toBeNull());
   it('PRIVATE_PORT uguale a PUBLIC_PORT -> errore', () => bad({ PRIVATE_PORT: '8080', PUBLIC_PORT: '8080' }, /PRIVATE_PORT.*PUBLIC_PORT/));

@@ -39,12 +39,14 @@ FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6
 # PKG_REFRESH (data del giorno, passata dalla pipeline di rilascio) invalida la
 # cache del layer: senza, `apk upgrade` resterebbe congelato e le patch Alpine
 # non entrerebbero finche' l'immagine base non viene ripubblicata.
-# npm/npx/corepack non servono a runtime (CMD = node): rimossi per non portarsi
+# npm/npx/corepack (e yarn, assente in questo digest ma presente in altre
+# immagini node) non servono a runtime (CMD = node): rimossi per non portarsi
 # dietro le CVE delle loro dipendenze bundled.
 ARG PKG_REFRESH=none
 RUN apk upgrade --no-cache && apk add --no-cache tzdata \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
-       /usr/local/lib/node_modules/corepack /usr/local/bin/corepack
+       /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+       /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION} NODE_ENV=production TZ=Europe/Rome
 WORKDIR /app
