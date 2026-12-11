@@ -1,5 +1,9 @@
 # SVILUPPO: attivato da COMPOSE_FILE=docker-compose.yml;docker-compose.override.yml
 # in .env. Bind mount per hot-reload, build da Dockerfile.dev, porte DB esposte.
+# Si fonde con docker-compose.yml (produzione): qui si annulla cio' che in
+# sviluppo non funziona (filesystem read-only: nest --watch e Vite scrivono
+# nell'albero dell'app) e si sostituiscono porte e healthcheck di produzione
+# (`!override` richiede Docker Compose >= 2.24.4).
 
 # Bootstrap config SOLO sviluppo, condivisa da backend e worker. I valori segreti
 # si leggono da .env (vedi .env.example); in assenza valgono i placeholder di
@@ -33,6 +37,7 @@ services:
 
   backend:
     image: varcopa/backend:dev
+    read_only: false
     build:
       context: .
       dockerfile: apps/backend/Dockerfile.dev
@@ -43,7 +48,7 @@ services:
         condition: service_healthy
     # Listener raggiungibili solo da localhost in sviluppo (in produzione la porta
     # admin non va mai pubblicata, spec §5.1).
-    ports:
+    ports: !override
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:8081:8081"
     environment:
@@ -58,6 +63,7 @@ services:
   # da riportare nel compose di produzione).
   worker:
     image: varcopa/backend:dev
+    read_only: false
     stop_grace_period: 2m
     build:
       context: .
@@ -79,13 +85,17 @@ services:
   # admin del backend (porta 8081 sulla rete interna). Solo su localhost.
   frontend-admin:
     image: varcopa/frontend-admin:dev
+    read_only: false
     build:
       context: .
       dockerfile: apps/frontend-admin/Dockerfile.dev
     depends_on:
       - backend
-    ports:
+    ports: !override
       - "127.0.0.1:3000:3000"
+    # Il dev server Vite ascolta su 3000, non sull'8080 del nginx di produzione.
+    healthcheck:
+      disable: true
     environment:
       NODE_ENV: development
       ADMIN_API_TARGET: http://backend:8081

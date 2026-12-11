@@ -4,6 +4,7 @@ import { AdminAuthModule } from '../admin/auth/admin-auth.module.js';
 import type { Role } from '../config/bootstrap-config.js';
 import { ScuoleLegacyModule } from '../datasets/scuole/scuole.legacy.module.js';
 import { ScuolePublicModule } from '../datasets/scuole/scuole.public.module.js';
+import { HealthModule } from './health.controller.js';
 import type { SurfaceAppRole } from './surface.decorator.js';
 
 type ModuleRef = Type | DynamicModule;
@@ -14,7 +15,7 @@ type ModuleRef = Type | DynamicModule;
  * (createSurfaceApp rifiuta l'avvio altrimenti).
  */
 const SURFACE_MODULES: Record<Role, readonly ModuleRef[]> = {
-  public: [ScuolePublicModule, ScuoleLegacyModule],
+  public: [HealthModule, ScuolePublicModule, ScuoleLegacyModule],
   private: [],
   // AdminAuthModule porta la guardia globale (sessione, ruolo, Origin) di ogni route admin;
   // AdminApiModule le API admin e la ValidationPipe (solo su questo listener).

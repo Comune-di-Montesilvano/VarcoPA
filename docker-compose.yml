@@ -1,10 +1,24 @@
 name: varcopa
 
-# PRODUZIONE: solo volumi named, nessun bind mount. Per lo sviluppo vedi
+# PRODUZIONE (Podman rootless / stack Portainer da git): immagini da registry,
+# solo volumi named, nessun bind mount, nessun build. Per lo sviluppo vedi
 # docker-compose.override.yml (attivato da COMPOSE_FILE in .env).
-# Per ora contiene solo Postgres e Redis; backend e worker (stessa immagine,
-# ROLE=worker) vengono aggiunti con l'immagine di produzione (in sviluppo sono nell'override).
+# Vincoli verificati da scripts/ci/test/compose-prod.test.mjs.
+#
+# Porte sull'host (spec §5.1):
+# - backend: SOLO il listener pubblico 8080, su ${PUBLISH_ADDR}:${PUBLIC_PORT_HOST}
+#   (default 127.0.0.1:20001, la porta del vecchio container: il proxy esterno
+#   non cambia destinazione). Il listener admin 8081 non e' MAI pubblicato.
+# - frontend-admin: console admin su ${ADMIN_PUBLISH_ADDR}:${ADMIN_PORT_HOST}
+#   (default 127.0.0.1:20002); il suo nginx raggiunge backend:8081 sulla rete interna.
+# - postgres, redis, worker: nessuna porta.
 
+# Filesystem del container in sola lettura: scrivono solo nei volumi e nei tmpfs
+# dichiarati. tmpfs sempre con mode= e mai uid=/gid= (Podman rootless).
+#
+# Hardening comune: nessuna escalation di privilegi e nessuna capability Linux.
+# postgres e redis partono come root e scendono al proprio utente (chown della
+# data dir + su-exec): solo loro riaggiungono quelle 5.
 x-hardening: &hardening
   security_opt:
     - no-new-privileges:true
@@ -19,6 +33,36 @@ x-db-caps: &db-caps
     - SETUID
     - SETGID
 
+# Bootstrap config di backend e worker (stessa immagine). I segreti arrivano
+# SOLO da .env (vedi .env.example), mai con un default qui: se mancano, la
+# validazione all'avvio (bootstrap-config.ts) esce con errore. Default vuoto
+# (`:-`) solo per non riempire di warning lo sviluppo, che usa l'override.
+x-backend-env: &backend-env
+  NODE_ENV: production
+  # Porte interne del container (le mappature sull'host sono sopra, non qui).
+  PUBLIC_PORT: "8080"
+  PRIVATE_PORT: ""
+  ADMIN_PORT: "8081"
+  APP_ENCRYPTION_KEYS: ${APP_ENCRYPTION_KEYS:-}
+  APP_ENCRYPTION_ACTIVE_KID: ${APP_ENCRYPTION_ACTIVE_KID:-}
+  ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:-}
+  # URL HTTPS da cui si apre la console (cookie di sessione Secure).
+  ADMIN_ORIGIN: ${ADMIN_ORIGIN:-}
+  # Nessun proxy fidato di default: X-Forwarded-For ignorato finche' non configurato.
+  TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+  PRIVATE_ALLOWED_CIDRS: ${PRIVATE_ALLOWED_CIDRS:-}
+  EGRESS_INTERNAL_ALLOW: ${EGRESS_INTERNAL_ALLOW:-}
+  DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379
+  # In production solo ldaps:// (mock rifiutato dalla validazione).
+  LDAP_HOST: ${LDAP_HOST:-}
+  LDAP_BIND_DN: ${LDAP_BIND_DN:-}
+  LDAP_BIND_PASSWORD: ${LDAP_BIND_PASSWORD:-}
+  LDAP_BASE_DN: ${LDAP_BASE_DN:-}
+  LDAP_GROUP_ROLES: ${LDAP_GROUP_ROLES:-}
+  # Es. /run/varcopa/ldap-ca/ca.pem (volume ldap_ca, vedi backend).
+  LDAP_CA_FILE: ${LDAP_CA_FILE:-}
+
 services:
 
   postgres:
@@ -27,8 +71,9 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /var/run/postgresql
-      - /tmp
+      # Stessi permessi della directory dell'immagine (socket e lock di Postgres).
+      - /var/run/postgresql:mode=3777
+      - /tmp:mode=1777
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -61,9 +106,96 @@ services:
       timeout: 5s
       retries: 5
 
+  backend:
+    <<: *hardening
+    image: ghcr.io/comune-di-montesilvano/varcopa-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    environment:
+      <<: *backend-env
+    ports:
+      - "${PUBLISH_ADDR:-127.0.0.1}:${PUBLIC_PORT_HOST:-20001}:8080"
+    volumes:
+      # CA dell'LDAP (sola lettura). Volume named e non secret Podman/compose: i
+      # secret `file:` sono bind mount di un path dell'host (assente in uno stack
+      # Portainer da git) e quelli `external` richiedono swarm. Nome fisso, cosi'
+      # si prepara prima del deploy (istruzioni in .env.example, LDAP_CA_FILE).
+      - ldap_ca:/run/varcopa/ldap-ca:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - varcopa-net
+    # Liveness del listener pubblico, dall'interno del container: /public/healthz
+    # e' fuori dal prefisso dati, esente da chiave e rate limit, risponde 204.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/public/healthz').then(r=>process.exit(r.status===204?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Migrazioni all'avvio.
+      start_period: 60s
+
+  # Worker degli import: stessa immagine e stessa config del backend, ROLE=worker.
+  # Nessuna porta. Nessun healthcheck: non ha listener HTTP, e un controllo "il
+  # processo node e' vivo" sarebbe sempre vero finche' il container gira (node e'
+  # PID 1); un errore d'avvio o di connessione fa uscire il processo e
+  # restart: unless-stopped lo riavvia.
+  worker:
+    <<: *hardening
+    image: ghcr.io/comune-di-montesilvano/varcopa-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    # Un import in corso ha tempo di chiudersi prima del SIGKILL.
+    stop_grace_period: 2m
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    environment:
+      <<: *backend-env
+      ROLE: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - varcopa-net
+
+  frontend-admin:
+    <<: *hardening
+    image: ghcr.io/comune-di-montesilvano/varcopa-frontend-admin:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    read_only: true
+    # pid e file temporanei di nginx e resolver (/tmp); default.conf generato
+    # all'avvio dal template (/etc/nginx/conf.d).
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /etc/nginx/conf.d:mode=1777,size=1m
+    environment:
+      # Porta del listener admin del backend sulla rete interna.
+      ADMIN_PORT: "8081"
+    ports:
+      - "${ADMIN_PUBLISH_ADDR:-127.0.0.1}:${ADMIN_PORT_HOST:-20002}:8080"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - varcopa-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 networks:
   varcopa-net:
 
 volumes:
   postgres18_data:
   redis_data:
+  ldap_ca:
+    name: varcopa-ldap-ca

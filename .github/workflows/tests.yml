@@ -86,6 +86,10 @@ jobs:
       - name: Test script di confronto legacy
         run: node --test scripts/compare
 
+      # Vincoli del compose di produzione (porte, hardening, immagini, segreti).
+      - name: Test compose di produzione
+        run: node --test scripts/ci/test
+
   integration:
     name: integration
     runs-on: ubuntu-latest

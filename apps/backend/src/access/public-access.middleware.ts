@@ -10,7 +10,7 @@ import type { RateLimitService } from './rate-limit.service.js';
 
 /**
  * Path sotto /public esenti da chiave e rate limit (confronto esatto,
- * case-sensitive). /public/healthz arriva con Task 16 (healthcheck del compose).
+ * case-sensitive). /public/healthz: healthcheck del compose (http/health.controller.ts).
  */
 export const PUBLIC_ACCESS_EXEMPT_PATHS: ReadonlySet<string> = new Set(['/public/healthz']);
 
