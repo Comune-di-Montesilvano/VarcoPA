@@ -1,8 +1,14 @@
 name: tests
 
+# Tutti i job su ogni PR verso main e in merge queue (nessuno saltato sulle PR: finche'
+# non c'e' una merge queue, la PR e' l'unico punto in cui i test girano prima del merge).
+# Niente push su main: il commit che arriva su main e' quello gia' testato.
+# Check richiesto dal ruleset di main: `tests` (job aggregatore in fondo).
 on:
   pull_request:
     branches: [main]
+  # Merge queue di main: i check girano sulla PR gia' unita a main prima del merge.
+  merge_group:
 
 permissions:
   contents: read
@@ -96,9 +102,33 @@ jobs:
       - name: Test script di confronto legacy
         run: node --test scripts/compare
 
-      # Vincoli del compose di produzione (porte, hardening, immagini, segreti).
-      - name: Test compose di produzione
+      # Vincoli del compose di produzione (porte, hardening, immagini, segreti) e
+      # scripts/release-notes.sh.
+      - name: Test script di CI
         run: node --test scripts/ci/test
+
+      # I service postgres/redis del job integration devono usare le stesse immagini (con
+      # digest) di docker-compose.yml, aggiornato da Dependabot: qui si vede la deriva.
+      - name: Immagini dei service allineate a docker-compose.yml
+        run: |
+          for img in postgres redis; do
+            re="s/^[[:space:]]*image:[[:space:]]*[\"']?(${img}:[^\"'[:space:]]+)[\"']?[[:space:]]*$/\\1/p"
+            compose=$(sed -nE "$re" docker-compose.yml | sort -u)
+            ci=$(sed -nE "$re" .github/workflows/tests.yml | sort -u)
+            if [ -z "$compose" ] || [ "$compose" != "$ci" ]; then
+              echo "::error file=.github/workflows/tests.yml::immagine $img del service ('$ci') diversa da docker-compose.yml ('$compose')"
+              exit 1
+            fi
+          done
+
+      # Gate di sicurezza e autofix (scripts/security, solo Node built-in).
+      - name: Test script di sicurezza
+        run: node --test scripts/security/test
+
+      # Note della softwareVersion di publiccode.yml (docs/releases/<versione>.md): release.yml
+      # le richiede per buildare il tag. Senza softwareVersion (nessun rilascio) non controlla.
+      - name: Note di rilascio
+        run: bash scripts/release-notes.sh check-publiccode
 
   integration:
     name: integration
@@ -191,3 +221,27 @@ jobs:
             e2e/test-results/
           retention-days: 3
           if-no-files-found: ignore
+
+  # Unico check richiesto dal ruleset di main: verde solo se tutti i job sopra sono
+  # riusciti. Un job fallito, cancellato o saltato (es. per un needs fallito) lo fa fallire:
+  # always() evita che venga saltato, che per un required check varrebbe verde.
+  tests:
+    name: tests
+    needs: [lint-typecheck, unit, integration, e2e]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Esito dei job
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Esiti: $RESULTS"
+          if [ "$(jq -r 'all(. == "success")' <<<"$RESULTS")" != true ]; then
+            echo "::error::Almeno un job non e' riuscito: $RESULTS"
+            exit 1
+          fi
