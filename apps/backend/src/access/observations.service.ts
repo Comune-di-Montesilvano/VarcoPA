@@ -37,8 +37,37 @@ export interface ObservationsDb {
 
 /** Limiti delle colonne (CHECK in access_observations). */
 export const LIMITS = { origin: 255, referer: 512, path: 200, ipTrunc: 64, userAgent: 200, keyId: 64 } as const;
-/** Tetto di righe per giorno; oltre, le nuove combinazioni confluiscono nella riga "(altro)". */
-export const DAILY_ROW_CAP = 5000;
+/**
+ * Gruppi di tipi con tetti giornalieri separati: un flusso di scansioni
+ * (not_found, bad_path, ...) da migliaia di path non deve consumare il budget
+ * delle osservazioni su cui si decide il cutover (legacy, chiavi e origini).
+ */
+export type ObservationGroup = 'legacy' | 'access' | 'admin' | 'scan';
+
+const KIND_GROUP: Readonly<Record<ObservationKind, ObservationGroup>> = {
+  legacy: 'legacy',
+  no_key: 'access',
+  unknown_key: 'access',
+  origin_not_allowed: 'access',
+  rate_limited: 'access',
+  login_failed: 'admin',
+  forbidden_role: 'admin',
+  bad_request: 'admin',
+  not_found: 'scan',
+  bad_path: 'scan',
+  method_not_allowed: 'scan',
+};
+
+/** Tipo sconosciuto (non previsto dal tipo TS) → scan, il gruppo meno prezioso. */
+export const groupOf = (kind: ObservationKind): ObservationGroup => KIND_GROUP[kind] ?? 'scan';
+
+/**
+ * Righe nuove per giorno e per gruppo; oltre, le nuove combinazioni del gruppo
+ * confluiscono nelle righe "(altro)" (una per superficie/tipo/status).
+ */
+export const DAILY_ROW_CAPS: Readonly<Record<ObservationGroup, number>> = { legacy: 1000, access: 2000, admin: 500, scan: 1500 };
+/** Tetto complessivo (somma dei gruppi). */
+export const DAILY_ROW_CAP = Object.values(DAILY_ROW_CAPS).reduce((a, b) => a + b, 0);
 export const OTHER = '(altro)';
 const FLUSH_INTERVAL_MS = 10_000;
 const SURFACES: readonly Role[] = ['public', 'private', 'admin'];
@@ -119,12 +148,14 @@ function header(req: Request, name: string): string {
 /**
  * Registrazione aggregata delle chiamate rifiutate o non autorizzate (spec
  * §5.4.2-bis): buffer in memoria, flush ogni 10 s con upsert count+n. Al piu'
- * DAILY_ROW_CAP righe nuove al giorno; il buffer stesso e' limitato allo
- * stesso tetto. record() non lancia e non attende mai.
+ * DAILY_ROW_CAPS[gruppo] righe nuove al giorno per gruppo di tipi; il buffer
+ * stesso e' limitato agli stessi tetti. record() non lancia e non attende mai.
  */
 export class ObservationsService {
   private readonly logger = new Logger('ObservationsService');
   private buffer = new Map<string, Entry>();
+  /** Voci nel buffer per gruppo (tetto del buffer per gruppo, come per il DB). */
+  private bufferGroups = new Map<ObservationGroup, number>();
   private flushing: Promise<void> = Promise.resolve();
   private timer: NodeJS.Timeout | undefined;
 
@@ -160,7 +191,8 @@ export class ObservationsService {
   private add(entry: Entry): void {
     let row = entry.row;
     let key = entryKey(row);
-    if (!this.buffer.has(key) && this.buffer.size >= DAILY_ROW_CAP) {
+    const group = groupOf(row.kind);
+    if (!this.buffer.has(key) && (this.bufferGroups.get(group) ?? 0) >= DAILY_ROW_CAPS[group]) {
       row = otherRow(row);
       key = entryKey(row);
     }
@@ -172,6 +204,7 @@ export class ObservationsService {
       e.attempts = Math.max(e.attempts, entry.attempts);
     } else {
       this.buffer.set(key, { ...entry, row });
+      this.bufferGroups.set(group, (this.bufferGroups.get(group) ?? 0) + 1);
     }
   }
 
@@ -197,6 +230,7 @@ export class ObservationsService {
       if (this.buffer.size === 0) return;
       const entries = [...this.buffer.values()];
       this.buffer = new Map();
+      this.bufferGroups = new Map();
       const byDay = new Map<string, Entry[]>();
       for (const e of entries) byDay.set(e.row.day, [...(byDay.get(e.row.day) ?? []), e]);
       for (const [day, dayEntries] of byDay) {
@@ -232,8 +266,14 @@ export class ObservationsService {
       const done = new Set(updated.map((u) => Number(u.idx)));
       const fresh = entries.filter((_e, i) => !done.has(i + 1));
       if (fresh.length === 0) return;
-      const counted = (await m.query('select count(*)::int as n from access_observations where day = $1', [day])) as { n: number }[];
-      let room = Math.max(0, DAILY_ROW_CAP - (counted[0]?.n ?? 0));
+      const counted = (await m.query(
+        'select kind, count(*)::int as n from access_observations where day = $1 group by kind',
+        [day],
+      )) as { kind: ObservationKind; n: number }[];
+      const room = new Map<ObservationGroup, number>(
+        (Object.keys(DAILY_ROW_CAPS) as ObservationGroup[]).map((g) => [g, DAILY_ROW_CAPS[g]]),
+      );
+      for (const c of counted) room.set(groupOf(c.kind), (room.get(groupOf(c.kind)) ?? 0) - c.n);
       // Chiave unica per lotto: ON CONFLICT non puo' toccare due volte la stessa riga.
       const batch = new Map<string, Entry>();
       const merge = (e: Entry) => {
@@ -245,12 +285,14 @@ export class ObservationsService {
         o.lastSeen = Math.max(o.lastSeen, e.lastSeen);
       };
       for (const e of fresh) {
+        const group = groupOf(e.row.kind);
+        const left = room.get(group) ?? 0;
         if (e.row.origin === OTHER && e.row.path === OTHER) {
           // Gia' "(altro)": sempre ammessa (al piu' una per superficie/tipo/status/giorno).
           merge(e);
-        } else if (room > 0) {
+        } else if (left > 0) {
           merge(e);
-          room--;
+          room.set(group, left - 1);
         } else {
           merge({ ...e, row: otherRow(e.row) });
         }

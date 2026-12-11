@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Request } from 'express';
 import {
   DAILY_ROW_CAP,
+  DAILY_ROW_CAPS,
+  groupOf,
   MAX_FLUSH_ATTEMPTS,
   dayOf,
   ObservationsService,
@@ -79,12 +81,39 @@ describe('ObservationsService (buffer)', () => {
   it('buffer limitato: oltre il tetto le nuove combinazioni vanno in "(altro)"', async () => {
     const db = fakeDb();
     const svc = new ObservationsService(db, () => NOW);
-    for (let i = 0; i < DAILY_ROW_CAP + 100; i++) svc.record({ ...base, origin: `https://o${i}.example` });
+    for (let i = 0; i < DAILY_ROW_CAPS.access + 100; i++) svc.record({ ...base, origin: `https://o${i}.example` });
     await svc.flush();
     const upsert = db.calls.find((c) => c.sql.includes('insert into access_observations'));
     const origins = upsert?.params?.[5] as string[];
-    expect(origins).toHaveLength(DAILY_ROW_CAP + 1);
+    expect(origins).toHaveLength(DAILY_ROW_CAPS.access + 1);
     expect(origins).toContain('(altro)');
+  });
+
+  it('tetti per gruppo: un flusso di not_found non fa collassare legacy e no_key', async () => {
+    const db = fakeDb();
+    const svc = new ObservationsService(db, () => NOW);
+    for (let i = 0; i < DAILY_ROW_CAP + 100; i++) {
+      svc.record({ ...base, kind: 'not_found', status: 404, origin: '', path: `/scan/${i}` });
+    }
+    svc.record({ ...base, kind: 'legacy', status: 410, origin: 'https://legacy.example', path: '/scuole.php' });
+    svc.record({ ...base, kind: 'no_key', origin: 'https://nuovo.example' });
+    await svc.flush();
+    const upsert = db.calls.find((c) => c.sql.includes('insert into access_observations'));
+    const kinds = upsert?.params?.[2] as string[];
+    const origins = upsert?.params?.[5] as string[];
+    const paths = upsert?.params?.[7] as string[];
+    expect(kinds.filter((k) => k === 'not_found')).toHaveLength(DAILY_ROW_CAPS.scan + 1);
+    expect(paths).toContain('(altro)');
+    expect(origins).toContain('https://legacy.example');
+    expect(origins).toContain('https://nuovo.example');
+  });
+
+  it('gruppi dei tipi', () => {
+    expect(groupOf('legacy')).toBe('legacy');
+    for (const k of ['no_key', 'unknown_key', 'origin_not_allowed', 'rate_limited'] as const) expect(groupOf(k)).toBe('access');
+    for (const k of ['not_found', 'bad_path', 'method_not_allowed'] as const) expect(groupOf(k)).toBe('scan');
+    for (const k of ['login_failed', 'forbidden_role', 'bad_request'] as const) expect(groupOf(k)).toBe('admin');
+    expect(DAILY_ROW_CAP).toBe(5000);
   });
 
   it('flush fallito: voci rimesse nel buffer e riscritte al flush successivo', async () => {

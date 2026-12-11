@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import { createTempDatabase } from '../database/test-db.js';
 import { ENTITIES, MIGRATIONS } from '../database/schema.list.js';
 import { requireTestDatabaseUrl } from '../test-support/test-database-url.js';
-import { DAILY_ROW_CAP, ObservationsService, type ObservationInput, type ObservationsDb } from './observations.service.js';
+import { DAILY_ROW_CAPS, ObservationsService, type ObservationInput, type ObservationsDb } from './observations.service.js';
 
 const o: ObservationInput = {
   surface: 'public',
@@ -49,25 +49,49 @@ describe('ObservationsService (Postgres)', () => {
   });
 
   it('osservazioni: IP troncato e cardinalità limitata', async () => {
-    for (let i = 0; i < 6000; i++) obs.record({ ...o, origin: `https://o${i}.example` });
+    for (let i = 0; i < DAILY_ROW_CAPS.access + 1000; i++) obs.record({ ...o, origin: `https://o${i}.example` });
     await obs.flush();
-    expect(await countRows()).toBeLessThanOrEqual(DAILY_ROW_CAP + 1);
+    expect(await countRows()).toBeLessThanOrEqual(DAILY_ROW_CAPS.access + 1);
     expect(await anyIpNotTruncated()).toBe(false);
     const other = (await ds.query(`select count from access_observations where origin = '(altro)'`)) as { count: string }[];
     expect(Number(other[0]?.count)).toBe(1000);
   });
 
   it('tetto giornaliero anche tra flush successivi', async () => {
-    for (let i = 0; i < DAILY_ROW_CAP - 10; i++) obs.record({ ...o, origin: `https://a${i}.example` });
+    for (let i = 0; i < DAILY_ROW_CAPS.access - 10; i++) obs.record({ ...o, origin: `https://a${i}.example` });
     await obs.flush();
     for (let i = 0; i < 50; i++) obs.record({ ...o, origin: `https://b${i}.example` });
     obs.record({ ...o, origin: 'https://a0.example' }); // esistente: aggiornata, non conta come nuova
     await obs.flush();
-    expect(await countRows()).toBe(DAILY_ROW_CAP + 1);
+    expect(await countRows()).toBe(DAILY_ROW_CAPS.access + 1);
     const a0 = (await ds.query(`select count from access_observations where origin = 'https://a0.example'`)) as { count: string }[];
     expect(Number(a0[0]?.count)).toBe(2);
     const other = (await ds.query(`select count from access_observations where origin = '(altro)'`)) as { count: string }[];
     expect(Number(other[0]?.count)).toBe(40);
+  });
+
+  it('scansione che esaurisce il suo tetto: una nuova origine legacy e no_key restano registrate', async () => {
+    for (let i = 0; i < DAILY_ROW_CAPS.scan + 500; i++) {
+      obs.record({ ...o, kind: 'not_found', status: 404, origin: '', path: `/wp-admin/${i}.php` });
+    }
+    await obs.flush();
+    obs.record({ ...o, kind: 'not_found', status: 404, origin: '', path: '/ancora/uno' });
+    obs.record({ ...o, kind: 'legacy', status: 410, origin: 'https://legacy.example', path: '/scuole.php' });
+    obs.record({ ...o, kind: 'no_key', status: 401, origin: 'https://nuovo.example' });
+    await obs.flush();
+    const scan = (await ds.query(`select count(*)::int as n from access_observations where kind = 'not_found'`)) as { n: number }[];
+    expect(scan[0]!.n).toBe(DAILY_ROW_CAPS.scan + 1);
+    const other = (await ds.query(`select count from access_observations where kind = 'not_found' and path = '(altro)'`)) as {
+      count: string;
+    }[];
+    expect(Number(other[0]?.count)).toBe(501);
+    const kept = (await ds.query(
+      `select kind, origin, path from access_observations where kind in ('legacy', 'no_key') order by kind`,
+    )) as { kind: string; origin: string; path: string }[];
+    expect(kept).toEqual([
+      { kind: 'legacy', origin: 'https://legacy.example', path: '/scuole.php' },
+      { kind: 'no_key', origin: 'https://nuovo.example', path: '/public/scuole' },
+    ]);
   });
 
   it('stessa combinazione: una riga, contatore sommato tra flush, first/last seen', async () => {
