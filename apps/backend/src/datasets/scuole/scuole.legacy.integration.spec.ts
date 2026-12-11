@@ -4,6 +4,7 @@ import { Module, type INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AccessRuntime } from '../../access/access-runtime.js';
+import { RateLimitService } from '../../access/rate-limit.service.js';
 import { SecretBox } from '../../crypto/secret-box.js';
 import type { BootstrapConfig } from '../../config/bootstrap-config.js';
 import { createTempDatabase } from '../../database/test-db.js';
@@ -30,6 +31,7 @@ describe('sensore legacy /scuole.php (Postgres)', () => {
   let drop: () => Promise<void>;
   let runtime: AccessRuntime;
   let app: INestApplication;
+  let clock = Date.UTC(2030, 0, 1, 12, 0, 0);
 
   const lastObservation = async (): Promise<ObsRow> =>
     ((await ds.query('select * from access_observations order by last_seen desc, id desc limit 1')) as ObsRow[])[0] as ObsRow;
@@ -46,6 +48,8 @@ describe('sensore legacy /scuole.php (Postgres)', () => {
       redis: null,
       subscriber: null,
     });
+    // Orologio del rate limit controllato dal test: ogni test parte da una finestra nuova che non scorre.
+    (runtime as { rateLimit: RateLimitService }).rateLimit = new RateLimitService(null, () => clock);
     await runtime.start();
     @Module({ imports: [SharedModule.forRoot({ config: cfg, dataSource: ds, access: runtime }), ScuoleLegacyModule] })
     class TestModule {}
@@ -68,6 +72,7 @@ describe('sensore legacy /scuole.php (Postgres)', () => {
     }
   });
   beforeEach(async () => {
+    clock += 120_000;
     await ds.query('delete from access_observations');
   });
 
@@ -95,23 +100,14 @@ describe('sensore legacy /scuole.php (Postgres)', () => {
     expect(await lastObservation()).toMatchObject({ kind: 'legacy', origin: '', path: '/api/scuole.php' });
   });
 
-  it('oltre 60/min per IP: 429 registrato come rate_limited, non come legacy', async () => {
-    // Il contatore in memoria e' condiviso con i test precedenti (2 richieste gia' contate nella finestra).
-    let served = 0;
-    let limited = 0;
-    for (let i = 0; i < 70; i++) {
-      const status = (await request(app.getHttpServer()).get('/scuole.php')).status;
-      if (status === 410) served++;
-      else if (status === 429) limited++;
-      else throw new Error(`status inatteso ${status}`);
-    }
-    expect(limited).toBeGreaterThan(0);
-    expect(served).toBeLessThanOrEqual(60);
+  it('oltre 60/min per IP: la 61a e\' 429 registrata come rate_limited, non come legacy', async () => {
+    for (let i = 0; i < 60; i++) await request(app.getHttpServer()).get('/scuole.php').expect(410);
+    await request(app.getHttpServer()).get('/scuole.php').expect(429);
     await runtime.observations.flush();
     const rows = (await ds.query('select kind, status, count from access_observations order by kind')) as { kind: string; status: number; count: string }[];
     expect(rows.map((r) => [r.kind, r.status, Number(r.count)])).toEqual([
-      ['legacy', 410, served],
-      ['rate_limited', 429, limited],
+      ['legacy', 410, 60],
+      ['rate_limited', 429, 1],
     ]);
   });
 });

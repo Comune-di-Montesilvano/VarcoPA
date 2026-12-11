@@ -56,7 +56,7 @@ export class ScuoleLegacyController {
     res.status(204).end();
   }
 
-  /** Rate limit per IP troncato; oltre il tetto 429 registrato come rate_limited (non come legacy). */
+  /** GET, HEAD e OPTIONS condividono lo stesso bucket 60/min per IP. Rate limit per IP troncato; oltre il tetto 429 registrato come rate_limited (non come legacy). */
   private async admit(req: Request, res: Response): Promise<boolean> {
     let ok = true;
     try {

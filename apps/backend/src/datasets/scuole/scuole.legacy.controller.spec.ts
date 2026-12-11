@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Module, type INestApplication } from '@nestjs/common';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 import { ObservationsService } from '../../access/observations.service.js';
 import { RateLimitService } from '../../access/rate-limit.service.js';
 import type { BootstrapConfig } from '../../config/bootstrap-config.js';
@@ -81,12 +82,18 @@ describe('sensore legacy /scuole.php (controller)', () => {
     expect(r.text ?? '').toBe('');
   });
 
-  it('non interroga il DB', async () => {
+  it('non interroga il DB: il controller non dipende da ScuoleQueryService ne da DataSource', async () => {
+    const deps = (Reflect.getMetadata('design:paramtypes', ScuoleLegacyController) ?? []) as unknown[];
+    const injected = (Reflect.getMetadata('self:paramtypes', ScuoleLegacyController) ?? []) as { index: number; param: unknown }[];
+    const all = [...deps, ...injected.map((i) => i.param)];
+    expect(injected.map((i) => i.param)).toEqual(expect.arrayContaining([ObservationsService, RateLimitService]));
+    expect(all).not.toContain(ScuoleQueryService);
+    expect(all).not.toContain(DataSource);
     await http().get('/scuole.php');
     expect(queryService.search).not.toHaveBeenCalled();
   });
 
-  it('registra ogni chiamata come legacy/public con origin e referer, senza query', async () => {
+  it('registra ogni chiamata come legacy/public con origin e referer (query tolta da ObservationsService)', async () => {
     await http().get('/scuole.php?limit=5&secret=x').set('Origin', 'https://altro.example').set('Referer', 'https://altro.example/form');
     expect(obs.calls).toEqual([
       { path: '/scuole.php?limit=5&secret=x', status: 410, kind: 'legacy', surface: 'public', origin: 'https://altro.example', referer: 'https://altro.example/form' },
