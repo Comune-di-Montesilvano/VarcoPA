@@ -191,7 +191,7 @@ export class AppSettingsService {
   setSecret(key: SettingKey, value: string, actor: string): Promise<void>;
 }
 export const SETTING_DEFAULTS = {
-  'public.accessMode': 'observe', 'legacy.scuolePhp': 'on', 'alerts.staleDays': 3, 'datasets.keepVersions': 3,
+  'public.accessMode': 'observe', 'alerts.staleDays': 3, 'datasets.keepVersions': 3,
 } as const;
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
 ```
@@ -447,9 +447,9 @@ export interface ScuolaResponse { label: string; value: string; codice_scuola: s
 export interface NormalizedFilter { q: string; provincia: string; regione: string; citta: string; direttivo: boolean; istituto: string; gradi: string[]; limit: number }
 export function parseScuoleFilter(query: Record<string, unknown>): NormalizedFilter; // ignora chiavi ignote e valori non stringa, non lancia mai
 export class ScuoleQueryService { search(f: NormalizedFilter): Promise<ScuolaResponse[] | null> } // null = nessuna versione attiva
-export function sendScuole(res: Response, rows: ScuolaResponse[] | null, mode: 'public' | 'legacy'): void; // condiviso con Task 12
+export function sendScuole(res: Response, rows: ScuolaResponse[] | null): void;
 ```
-Semantica (spec §5.3): `q` ILIKE su nome o codice; `provincia`/`regione`/`citta` → `upper(trim(x))` e `position(x in col) > 0`; `direttivo=SI` → `sede_direttivo='SI'`; `istituto` uguaglianza su maiuscolo; `grado` split `,`, OR di `position(upper(trim(g)) in upper(grado_istruzione)) > 0`; `limit` intero, default 200, min 1, max 1000, non numerico → 200; `ORDER BY nome_scuola COLLATE "C", codice_scuola` poi `LIMIT`. Parametri SQL sempre bindati. `label = nome + ' (' + codice + ')'`, `value = codice`. Controller: nessun `ValidationPipe` con `forbidNonWhitelisted`. `sendScuole`: `null` → 503 `{errore:'Dati non disponibili'}` + `no-store`; altrimenti 200, `Cache-Control: private, max-age=3600`, `Vary: Origin, X-Api-Key` (legacy: `public, max-age=3600` e `Access-Control-Allow-Origin: *`, nessun `Vary` su chiave).
+Semantica (spec §5.3): `q` ILIKE su nome o codice; `provincia`/`regione`/`citta` → `upper(trim(x))` e `position(x in col) > 0`; `direttivo=SI` → `sede_direttivo='SI'`; `istituto` uguaglianza su maiuscolo; `grado` split `,`, OR di `position(upper(trim(g)) in upper(grado_istruzione)) > 0`; `limit` intero, default 200, min 1, max 1000, non numerico → 200; `ORDER BY nome_scuola COLLATE "C", codice_scuola` poi `LIMIT`. Parametri SQL sempre bindati. `label = nome + ' (' + codice + ')'`, `value = codice`. Controller: nessun `ValidationPipe` con `forbidNonWhitelisted`. `sendScuole`: `null` → 503 `{errore:'Dati non disponibili'}` + `no-store`; altrimenti 200, `Cache-Control: private, max-age=3600`, `Vary: Origin, X-Api-Key`.
 
 Compatibilità, due livelli:
 - **CI**: `contract.spec.ts` verifica il contratto della spec §5.3 sul fixture (campi, `label`/`value`, semantica di ogni filtro), risultati attesi scritti a mano.
@@ -555,25 +555,25 @@ it('registra il path senza query string', async () => { await request(app).get('
 - Test: `apps/backend/src/datasets/scuole/scuole.legacy.controller.spec.ts`
 
 **Interfaces:**
-- Consumes: `ScuoleQueryService`, `parseScuoleFilter`, `sendScuole(res, rows, 'legacy')`, `ObservationsService.record` (kind `'legacy'`), `AppSettingsService.get('legacy.scuolePhp')`.
-- Produces: `@Surface('public') @LegacyRoute()` controller con route `GET /scuole.php` e `GET /api/scuole.php`, `OPTIONS` 204 con `Access-Control-Allow-Origin: *`. Nessun middleware chiavi (escluso esplicitamente dal mount di Task 11), rate limit per IP 60/min. Header `Deprecation: true`, `Link: </public/scuole>; rel="successor-version"`. Ogni richiesta → observation `legacy` con `origin` (header `Origin`, `''` se assente), `referer`, IP troncato, UA. Setting `off` → 410 `{errore:'Endpoint dismesso: usare /public/scuole'}` `no-store`, osservazione registrata comunque.
+- Consumes: `ObservationsService.record` (`surface: 'public'`, `kind: 'legacy'`, `status: 410`), `RateLimitService`.
+- Produces: `@Surface('public') @LegacyRoute()` controller con route `GET /scuole.php` e `GET /api/scuole.php` (+ `HEAD`), `OPTIONS` 204 con `Access-Control-Allow-Origin: *`. **Non restituisce dati e non interroga il DB.** Risposta sempre `410` `{ errore: 'Endpoint dismesso: usare /public/scuole con X-Api-Key' }`, `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`, `Deprecation: true`, `Link: </public/scuole>; rel="successor-version"`. Nessun middleware chiavi (escluso esplicitamente dal mount di Task 11), rate limit per IP 60/min (oltre: 429, registrato come `rate_limited`). Ogni richiesta → observation `legacy` con `origin` (header `Origin`, `''` se assente), `referer`, `path`, IP troncato, UA. Nessun setting/interruttore.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```ts
-it('serve come il nuovo endpoint con CORS *', async () => { const r = await request(app).get('/scuole.php?limit=5').set('Origin', 'https://altro.example').expect(200); expect(r.headers['access-control-allow-origin']).toBe('*'); expect(r.body).toEqual((await request(app).get('/public/scuole?limit=5').set('X-Api-Key', token).set('Origin', SITE)).body); });
-it('anche /api/scuole.php', () => request(app).get('/api/scuole.php').expect(200));
-it('header Deprecation', () => request(app).get('/scuole.php').expect('deprecation', 'true'));
-it('registra origine CORS e IP troncato', async () => { await request(app).get('/scuole.php').set('Origin', 'https://altro.example'); await obs.flush(); expect(await lastObservation()).toMatchObject({ kind: 'legacy', origin: 'https://altro.example', ip_trunc: expect.stringMatching(/\/(24|48)$/) }); });
-it('disattivato → 410 no-store, osservazione registrata', async () => { await settings.set('legacy.scuolePhp', 'off', 't'); await request(app).get('/scuole.php').expect(410).expect('cache-control', 'no-store'); await obs.flush(); expect(await countLegacy()).toBe(1); });
+it('risponde 410 senza dati, no-store, CORS *', async () => { const r = await request(app).get('/scuole.php?limit=5').set('Origin', 'https://altro.example').expect(410); expect(r.headers['cache-control']).toBe('no-store'); expect(r.headers['access-control-allow-origin']).toBe('*'); expect(r.body).toEqual({ errore: 'Endpoint dismesso: usare /public/scuole con X-Api-Key' }); });
+it('anche /api/scuole.php', () => request(app).get('/api/scuole.php').expect(410));
+it('header Deprecation e Link', () => request(app).get('/scuole.php').expect('deprecation', 'true').expect('link', '</public/scuole>; rel="successor-version"'));
+it('non interroga il DB', async () => { const spy = vi.spyOn(queryService, 'search'); await request(app).get('/scuole.php'); expect(spy).not.toHaveBeenCalled(); });
+it('registra origine CORS, referer e IP troncato', async () => { await request(app).get('/scuole.php').set('Origin', 'https://altro.example').set('Referer', 'https://altro.example/form'); await obs.flush(); expect(await lastObservation()).toMatchObject({ kind: 'legacy', status: 410, origin: 'https://altro.example', referer: 'https://altro.example/form', ip_trunc: expect.stringMatching(/\/(24|48)$/) }); });
+it('chiamata server senza Origin registrata con origine vuota', async () => { await request(app).get('/scuole.php'); await obs.flush(); expect(await lastObservation()).toMatchObject({ kind: 'legacy', origin: '' }); });
 it('/SCUOLE.PHP → 404', () => request(app).get('/SCUOLE.PHP').expect(404));
-it('nessuna chiave richiesta anche in enforce', () => request(enforceApp).get('/scuole.php').expect(200));
 ```
 
 - [ ] **Step 2: Run** `docker compose run --rm backend pnpm test -- src/datasets/scuole/scuole.legacy` — Expected: FAIL.
 - [ ] **Step 3: Implement**.
 - [ ] **Step 4: Run** — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(scuole): legacy /scuole.php sensor with observation and kill switch`
+- [ ] **Step 5: Commit** `feat(scuole): legacy /scuole.php sensor returning 410 and recording callers`
 
 ---
 
@@ -636,7 +636,7 @@ it('login fallito registrato come rifiuto admin', async () => { await login('adm
   - `GET /public-keys`, `POST /public-keys` → `{record, token}`, `GET /public-keys/:id/reveal` → `{token}` (audit `reveal`), `PATCH /public-keys/:id`, `POST /public-keys/:id/revoke`
   - `GET /access/mode`, `PUT /access/mode` `{mode:'observe'|'enforce'}`
   - `GET /access/observations?surface=&kind=&status=&days=7`, aggregati per `(surface, kind, status, key_id, origin, referer, path, ip_trunc)` con somma `count`, `first_seen`, `last_seen` (vista "Accessi non autorizzati")
-  - `GET /legacy` (osservazioni kind `legacy`), `PUT /legacy` `{state:'on'|'off'}`, `POST /legacy/enroll` `{origin, keyId?: string, name?: string}` → aggiunge l'origine a una chiave esistente o crea una nuova chiave (risposta come `POST /public-keys`)
+  - `GET /legacy` (osservazioni kind `legacy`), `POST /legacy/enroll` `{origin, keyId?: string, name?: string}` → aggiunge l'origine a una chiave esistente o crea una nuova chiave (risposta come `POST /public-keys`)
   - `GET /audit?limit=100&before=`
   - `GET /dashboard` → `{ datasets: [{ dataset, activeVersionId, rows, activatedAt, lastRun: {status, finishedAt, error} , alerts: ('import_failed'|'stale'|'pending_confirmation'|'no_active_version')[] }], legacyCallers7d: number, unknownAccess7d: number, accessMode }` (`stale` = `activatedAt` più vecchio di `alerts.staleDays`)
   - Retention: job giornaliero nel worker cancella `access_observations` e `admin_audit` oltre 90 giorni, `admin_sessions` scadute.
@@ -672,7 +672,7 @@ it('retention cancella osservazioni oltre 90 giorni', async () => { await insert
 - Consumes: API Task 14 (tipi in `packages/shared-types` se servono a entrambi; altrimenti in `src/api.ts`).
 - Produces: SPA servita da nginx unprivileged (porta 8080 nel container); `nginx/default.conf` inoltra **solo** `location /api/admin/` → `http://backend:${ADMIN_PORT}`; ogni altro `/api/` → 404. Nessun token in `localStorage`: solo cookie. Header CSP restrittiva sulla SPA.
 
-Pagine: **Dashboard** (card per dataset con alert, numero client legacy 7 gg, accessi non autorizzati 7 gg, modalità accesso); **Fonti** (URL, cron, abilitata, soglia); **Import** (storico, "Importa ora", conferma versione in attesa, rollback); **Chiavi pubbliche** (crea → mostra token con copia + istruzioni form.io header `X-Api-Key`; origini; revoca; "mostra chiave"); **Accessi non autorizzati** (modalità osserva/obbligatoria con conferma, tabella di tutti i rifiuti filtrabile per superficie/tipo/status, con path, origine, IP troncato, contatore); **Client legacy** (tabella origine/referer/IP/UA/contatore/ultimo visto, azione "Censisci", interruttore attivo/disattivato con conferma); **Audit**. Ruolo `viewer`: azioni nascoste e disabilitate.
+Pagine: **Dashboard** (card per dataset con alert, numero client legacy 7 gg, accessi non autorizzati 7 gg, modalità accesso); **Fonti** (URL, cron, abilitata, soglia); **Import** (storico, "Importa ora", conferma versione in attesa, rollback); **Chiavi pubbliche** (crea → mostra token con copia + istruzioni form.io header `X-Api-Key`; origini; revoca; "mostra chiave"); **Accessi non autorizzati** (modalità osserva/obbligatoria con conferma, tabella di tutti i rifiuti filtrabile per superficie/tipo/status, con path, origine, IP troncato, contatore); **Client legacy** (tabella origine/referer/IP/UA/contatore/ultimo visto, azione "Censisci"); **Audit**. Ruolo `viewer`: azioni nascoste e disabilitate.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -766,7 +766,7 @@ test('parametri form.io ignoti accettati', async ({ request }) => { expect((awai
 // legacy-sensor.spec.ts
 test('/scuole.php registra la chiamata e compare in "Client legacy" con l’origine CORS', async ({ page, request }) => { /* GET /scuole.php con Origin https://altro.example → vista legacy mostra l’origine con contatore ≥ 1 */ });
 test('censisci aggiunge l’origine a una chiave', async ({ page }) => { /* click Censisci → origine nella chiave */ });
-test('disattivato → 410', async ({ page, request }) => { /* interruttore off con conferma → GET /scuole.php 410 */ });
+test('/scuole.php risponde 410 senza dati', async ({ request }) => { const r = await request.get('/scuole.php?provincia=PE'); expect(r.status()).toBe(410); expect(await r.json()).toEqual({ errore: 'Endpoint dismesso: usare /public/scuole con X-Api-Key' }); });
 
 // rejections.spec.ts
 test('ogni rifiuto compare in "Accessi non autorizzati"', async ({ page, request }) => {

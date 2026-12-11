@@ -192,7 +192,7 @@ Tre tipi di modulo, stessa struttura (dichiarazione + configurazione da UI):
 `GET /public/scuole`. Consumatori: oggi solo il sito pubblico (form.io); in
 fase 3 anche ProntoPA via `/private`, al posto del suo download autonomo.
 
-**Contratto**, documentato con test di compatibilità contro `scuole.php`:
+**Contratto** (stesso di `scuole.php`, verificato con confronto dal vivo):
 - Parametri: `q` (sottostringa case-insensitive su nome o codice),
   `provincia`, `regione`, `citta` (sottostringa su valore maiuscolo),
   `direttivo` (`SI` = solo sedi direttivo), `istituto` (uguaglianza su codice
@@ -217,10 +217,11 @@ fase 3 anche ProntoPA via `/private`, al posto del suo download autonomo.
   - Il reverse proxy instrada `api.comune.montesilvano.pe.it/scuole.php` (e
     `/api/scuole.php`, come oggi) verso il listener pubblico di VarcoPA al
     posto del vecchio container.
-  - Stesso handler e stessi parametri di `/public/scuole`, ma comportamento
-    legacy: nessuna chiave richiesta, `Access-Control-Allow-Origin: *` come
-    oggi, così i client sconosciuti continuano a funzionare e si fanno
-    vedere.
+  - **Non restituisce dati**: risponde sempre `410 Gone` con
+    `{ "errore": "Endpoint dismesso: usare /public/scuole con X-Api-Key" }`,
+    `Cache-Control: no-store` e `Access-Control-Allow-Origin: *` (così anche
+    un client browser vede l'errore invece di un errore CORS opaco). Nessuna
+    chiave richiesta, nessuna query al DB.
   - **Ogni chiamata viene registrata** come "client legacy": origine CORS
     (header `Origin`, cioè il sito che chiama dal browser; vuoto per
     chiamate server), `Referer`, IP troncato, user-agent troncato, aggregati
@@ -228,20 +229,22 @@ fase 3 anche ProntoPA via `/private`, al posto del suo download autonomo.
   - Dalla vista, azione **"censisci"**: crea una chiave pubblica con
     quell'origine già tra le ammesse (o la aggiunge a una chiave esistente),
     così l'origine CORS registrata diventa direttamente configurazione.
-  - Header `Deprecation: true` e `Link` alla documentazione del nuovo
-    endpoint.
-  - Interruttore da UI: **attivo** → **disattivato** (`410 Gone`,
-    `no-store`). Si spegne quando la vista legacy resta vuota per un periodo
-    deciso dall'admin.
-- **Cutover**:
-  1. VarcoPA in esercizio, primo import riuscito, chiave del sito creata.
-  2. Proxy: `/public`, `/private` e `/scuole.php` verso VarcoPA. Il vecchio
-     container non riceve più traffico e si spegne.
-  3. Sito aggiornato al nuovo URL con chiave; vista legacy per trovare gli
-     altri client e censirli (chiave pubblica o, se server, futura chiave
-     privata).
-  4. Vista legacy vuota → `/scuole.php` disattivato; chiavi pubbliche da
-     osservazione a obbligatorie.
+  - Header `Deprecation: true` e `Link: </public/scuole>; rel="successor-version"`.
+  - Nessun interruttore: il path resta un sensore finché il proxy lo
+    instrada; quando la vista legacy resta vuota per un periodo deciso
+    dall'admin, si chiede di togliere la regola dal proxy.
+- **Cutover** (ordine obbligato: dal passo 3 i client non aggiornati
+  smettono di funzionare):
+  1. VarcoPA in esercizio, primo import riuscito, confronto dal vivo con
+     l'originale senza differenze, chiave del sito creata.
+  2. Proxy: `/public` (e `/private`) verso VarcoPA; il vecchio container
+     resta acceso e continua a servire `/scuole.php`.
+  3. Form del sito aggiornati al nuovo URL con chiave e verificati.
+  4. Proxy: `/scuole.php` e `/api/scuole.php` verso VarcoPA (410 +
+     registrazione). Vecchio container spento.
+  5. Vista legacy per trovare i client non censiti e censirli; vista vuota
+     per il periodo deciso → regola `/scuole.php` tolta dal proxy; chiavi
+     pubbliche da osservazione a obbligatorie.
 
 ### 5.4 Sicurezza
 
@@ -431,9 +434,14 @@ Base: workflow di ComunicaPA `main`, adattati:
 - Modello hub: VarcoPA raccoglie e distribuisce; TINN centralizzato in
   VarcoPA perché lo useranno più applicativi; distribuzione in uscita
   possibile in futuro.
-- `/scuole.php` mantenuto come sensore dei client legacy, con registrazione
-  delle chiamate e interruttore da UI (sostituisce la decisione precedente
-  "nessun alias").
+- `/scuole.php` riconvertito in sensore dei client legacy: risponde sempre
+  `410` senza dati e registra ogni chiamata (origine CORS inclusa). Lo script
+  legacy non viene usato in nessun modo.
+- Compatibilità verificata confrontando dal vivo le risposte dell'originale e
+  di VarcoPA; in CI test sul contratto.
+- Test per tutto (unit, integrazione, e2e) eseguiti dalla CI.
+- Dati MIUR aggiornati ogni 24 ore; se il download fallisce resta servita
+  l'ultima versione e il download viene ritentato.
 - Crittografia post-quantum (§5.4.1).
 - Chiavi pubbliche in header `X-Api-Key` con origini ammesse per chiave, da
   UI (fase 1); alert, contatori e blocklist da dashboard (fase 2).
