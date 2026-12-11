@@ -16,6 +16,10 @@ interface FetchOutcome {
  * con l'header X-Api-Key, quindi con preflight CORS.
  */
 async function openSitePage(page: Page, origin: string, token: string): Promise<void> {
+  // In produzione sito e API sono entrambi pubblici; qui api.e2e.test risolve su un IP
+  // privato della rete dello stack e Chromium (Local Network Access) chiederebbe un
+  // permesso all'utente per le richieste pubblico -> locale: concesso, come farebbe lui.
+  await page.context().grantPermissions(['local-network-access'], { origin });
   await page.route(`${origin}/**`, (route) =>
     route.fulfill({
       status: 200,
@@ -78,7 +82,7 @@ test('form.io: preflight + GET da browser su pagina dell’origine ammessa', asy
     await openSitePage(page, SITE, token);
 
     const outcome = await page.evaluate(() => (window as unknown as { loadScuole: () => Promise<FetchOutcome> }).loadScuole());
-    expect(outcome).toMatchObject({ ok: true, status: 200 });
+    expect(outcome, outcome.error).toMatchObject({ ok: true, status: 200 });
     expect(outcome.rows).toBeGreaterThan(0);
     expect(outcome.first).toHaveProperty('label');
     expect(outcome.first).toHaveProperty('value');
@@ -110,7 +114,8 @@ test('origine non ammessa da browser → bloccata in obbligatoria', async ({ pag
     expect(outcome.ok).toBe(false);
     expect(outcome.error).toMatch(/TypeError/);
     await expect
-      .poll(() => consoleMessages.some((m) => m.type() === 'error' && /CORS/i.test(m.text())))
+      // Bloccata dal CORS (nessun Access-Control-Allow-Origin per questa origine), non da altro.
+      .poll(() => consoleMessages.some((m) => m.type() === 'error' && /CORS policy/i.test(m.text()) && /Access-Control-Allow-Origin/.test(m.text())))
       .toBe(true);
   } finally {
     await admin.setMode('observe');
