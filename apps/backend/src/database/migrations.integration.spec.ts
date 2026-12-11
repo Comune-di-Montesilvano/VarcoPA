@@ -90,7 +90,14 @@ describe('InitialSchema', () => {
     ).rejects.toThrow(/check/);
   });
 
+  it('il seed della sorgente scuole e\' reversibile', async () => {
+    expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(1);
+    await ds.undoLastMigration();
+    expect(await ds.query(`select 1 from dataset_sources where dataset = 'scuole'`)).toHaveLength(0);
+  });
+
   it('down rimuove le tabelle', async () => {
+    // Dopo il seed (test precedente) l'ultima migrazione e' InitialSchema.
     await ds.undoLastMigration();
     const t = await ds.query(`select 1 from information_schema.tables where table_schema='public' and table_name='scuole'`);
     expect(t).toHaveLength(0);

@@ -1,0 +1,259 @@
+import { Logger } from '@nestjs/common';
+import type { DataSource, QueryRunner } from 'typeorm';
+import type { AppSettingsService } from '../../settings/app-settings.service.js';
+import { DatasetVersionsService } from '../dataset-versions.service.js';
+import { EgressError, MIUR_FETCH_DEFAULTS, safeFetch, validateSourceUrl, type EgressReason } from '../egress/safe-fetch.js';
+import type { ImportTrigger } from '../import-queue.js';
+import { extractMiurRecords, MiurFormatError, normalizeMiurScuola, type ScuolaRow } from './miur-normalizer.js';
+
+export type ImportOutcome = {
+  status: 'succeeded' | 'pending_confirmation' | 'failed';
+  runId: string;
+  versionId: string | null;
+  rows: number;
+  error?: string;
+  errorKind?: 'download' | 'format' | 'empty' | 'locked';
+  /** Solo per errorKind 'download': motivo EgressError, decide se ritentare. */
+  errorReason?: EgressReason;
+};
+
+const RETRYABLE_REASONS: ReadonlySet<EgressReason> = new Set(['network', 'timeout', 'http_status']);
+
+/** true solo per errori di download transitori (EgressError network|timeout|http_status). */
+export function isRetryable(o: ImportOutcome): boolean {
+  return (
+    o.status === 'failed' && o.errorKind === 'download' && o.errorReason !== undefined && RETRYABLE_REASONS.has(o.errorReason)
+  );
+}
+
+export interface ScuoleImportOptions {
+  /** CIDR interni ammessi per l'egress (bootstrap EGRESS_INTERNAL_ALLOW). */
+  internalAllow: string[];
+}
+
+const DATASET = 'scuole';
+const LOCK_KEY = 'import:scuole';
+const BATCH = 1000;
+const COLUMNS: readonly (keyof ScuolaRow)[] = [
+  'codice_scuola',
+  'nome_scuola',
+  'codice_istituto_riferimento',
+  'denominazione_istituto',
+  'grado_istruzione',
+  'comune',
+  'provincia',
+  'regione',
+  'indirizzo',
+  'email',
+  'sede_direttivo',
+];
+
+/** Errore con esito gia' classificato; il messaggio e' nostro, mai testo remoto. */
+class ImportFailure extends Error {
+  constructor(
+    readonly kind: ImportOutcome['errorKind'] | undefined,
+    message: string,
+    readonly reason?: EgressReason,
+  ) {
+    super(message);
+  }
+}
+
+function classify(err: unknown): ImportFailure {
+  if (err instanceof ImportFailure) return err;
+  if (err instanceof EgressError) return new ImportFailure('download', `download fallito: ${err.message}`, err.reason);
+  if (err instanceof MiurFormatError) return new ImportFailure('format', err.message);
+  return new ImportFailure(undefined, 'errore interno durante l\'import');
+}
+
+interface Source {
+  url: string;
+  enabled: boolean;
+  min_ratio: string | number;
+}
+
+/**
+ * Import versionato del dataset scuole (spec §5.2). Un import alla volta per
+ * dataset (advisory lock di sessione su una connessione dedicata); su
+ * qualunque errore la versione attiva resta servita invariata.
+ */
+export class ScuoleImportService {
+  private readonly logger = new Logger(ScuoleImportService.name);
+
+  constructor(
+    private readonly ds: DataSource,
+    private readonly versions: DatasetVersionsService,
+    private readonly settings: AppSettingsService,
+    private readonly opts: ScuoleImportOptions,
+  ) {}
+
+  async run(trigger: ImportTrigger, fetcher?: (url: string) => Promise<Buffer>): Promise<ImportOutcome> {
+    const fetch = fetcher ?? ((url: string) => safeFetch(url, { ...MIUR_FETCH_DEFAULTS, internalAllow: this.opts.internalAllow }));
+    // Advisory lock di sessione: acquisito e rilasciato sulla STESSA connessione.
+    const qr = this.ds.createQueryRunner();
+    await qr.connect();
+    try {
+      const [{ locked }] = (await qr.query('select pg_try_advisory_lock(hashtext($1)) as locked', [LOCK_KEY])) as [
+        { locked: boolean },
+      ];
+      if (!locked) return await this.recordLocked(qr, trigger);
+      try {
+        return await this.runLocked(qr, trigger, fetch);
+      } finally {
+        await qr.query('select pg_advisory_unlock(hashtext($1))', [LOCK_KEY]);
+      }
+    } finally {
+      await qr.release();
+    }
+  }
+
+  private async recordLocked(qr: QueryRunner, trigger: ImportTrigger): Promise<ImportOutcome> {
+    const error = 'import già in corso';
+    const [run] = (await qr.query(
+      `insert into import_runs (dataset, trigger, status, finished_at, error) values ($1, $2, 'failed', now(), $3) returning id`,
+      [DATASET, trigger, error],
+    )) as [{ id: string }];
+    return { status: 'failed', runId: run.id, versionId: null, rows: 0, error, errorKind: 'locked' };
+  }
+
+  private async runLocked(
+    qr: QueryRunner,
+    trigger: ImportTrigger,
+    fetch: (url: string) => Promise<Buffer>,
+  ): Promise<ImportOutcome> {
+    const [run] = (await qr.query(
+      `insert into import_runs (dataset, trigger, status) values ($1, $2, 'running') returning id`,
+      [DATASET, trigger],
+    )) as [{ id: string }];
+    const runId = run.id;
+    let versionId: string | null = null;
+    try {
+      const sources = (await qr.query('select url, enabled, min_ratio from dataset_sources where dataset = $1', [
+        DATASET,
+      ])) as Source[];
+      const source = sources[0];
+      if (source === undefined) throw new ImportFailure(undefined, 'sorgente scuole non configurata');
+      if (!source.enabled) throw new ImportFailure(undefined, 'sorgente scuole disabilitata');
+      validateSourceUrl(source.url, this.opts.internalAllow);
+
+      const [version] = (await qr.query(
+        `insert into dataset_versions (dataset, status, source_url) values ($1, 'staging', $2) returning id`,
+        [DATASET, source.url],
+      )) as [{ id: string }];
+      versionId = version.id;
+
+      const rows = parse(await fetch(source.url));
+      if (rows.length === 0) throw new ImportFailure('empty', 'nessuna riga valida nel dataset');
+      await this.insertRows(qr, versionId, rows);
+
+      const ratio = Number(source.min_ratio);
+      const active = (await qr.query(
+        `select v.row_count from dataset_active a join dataset_versions v on v.id = a.version_id where a.dataset = $1`,
+        [DATASET],
+      )) as { row_count: number }[];
+      const activeRows = active[0]?.row_count;
+      let status: 'succeeded' | 'pending_confirmation';
+      if (activeRows !== undefined && rows.length < activeRows * ratio) {
+        await this.versions.markPending(DATASET, versionId);
+        status = 'pending_confirmation';
+      } else {
+        await this.versions.activate(DATASET, versionId);
+        status = 'succeeded';
+      }
+      await this.prune();
+      await qr.query(
+        `update import_runs set status = $2, finished_at = now(), rows = $3, version_id = $4 where id = $1`,
+        [runId, status, rows.length, versionId],
+      );
+      return { status, runId, versionId, rows: rows.length };
+    } catch (err) {
+      const failure = classify(err);
+      if (failure.kind === undefined && !(err instanceof ImportFailure)) {
+        this.logger.error(`import scuole fallito: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      }
+      await this.fail(qr, runId, versionId, failure.message);
+      await this.prune();
+      return {
+        status: 'failed',
+        runId,
+        versionId,
+        rows: 0,
+        error: failure.message,
+        ...(failure.kind !== undefined ? { errorKind: failure.kind } : {}),
+        ...(failure.reason !== undefined ? { errorReason: failure.reason } : {}),
+      };
+    }
+  }
+
+  /** Righe di staging cancellate, versione failed, run chiuso; l'attiva non si tocca. */
+  private async fail(qr: QueryRunner, runId: string, versionId: string | null, error: string): Promise<void> {
+    if (versionId !== null) {
+      // Solo una versione ancora in staging: se l'errore arriva dopo l'attivazione
+      // (o la messa in attesa) la versione e le sue righe restano valide.
+      // UPDATE via TypeORM ritorna [righe, conteggio].
+      const [, marked] = (await qr.query(
+        `update dataset_versions set status = 'failed', error = $2, row_count = 0
+          where id = $1 and status = 'staging' returning id`,
+        [versionId, error],
+      )) as [unknown[], number];
+      if (marked > 0) await qr.query('delete from scuole where version_id = $1', [versionId]);
+    }
+    await qr.query(
+      `update import_runs set status = 'failed', finished_at = now(), error = $2, rows = 0, version_id = $3 where id = $1`,
+      [runId, error, versionId],
+    );
+  }
+
+  /** Inserimento a lotti in transazione: la versione ha tutte le righe o nessuna. */
+  private async insertRows(qr: QueryRunner, versionId: string, rows: readonly ScuolaRow[]): Promise<void> {
+    await qr.startTransaction();
+    try {
+      for (let i = 0; i < rows.length; i += BATCH) {
+        const batch = rows.slice(i, i + BATCH);
+        const width = COLUMNS.length + 1;
+        const values: string[] = [];
+        const params: string[] = [];
+        batch.forEach((row, r) => {
+          const base = r * width;
+          values.push(`(${Array.from({ length: width }, (_, c) => `$${base + c + 1}`).join(', ')})`);
+          params.push(versionId, ...COLUMNS.map((c) => row[c]));
+        });
+        await qr.query(`insert into scuole (version_id, ${COLUMNS.join(', ')}) values ${values.join(', ')}`, params);
+      }
+      await qr.query('update dataset_versions set row_count = $2 where id = $1', [versionId, rows.length]);
+      await qr.commitTransaction();
+    } catch (err) {
+      await qr.rollbackTransaction();
+      throw err;
+    }
+  }
+
+  /** La pulizia non deve far fallire un import gia' attivato. */
+  private async prune(): Promise<void> {
+    try {
+      const keep = await this.settings.get<number>('datasets.keepVersions');
+      await this.versions.prune(DATASET, keep);
+    } catch (err) {
+      this.logger.warn(`pulizia versioni scuole fallita: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+/** JSON MIUR → righe normalizzate, deduplicate per codice_scuola (ultimo vince). */
+function parse(body: Buffer): ScuolaRow[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(body.toString('utf8'));
+  } catch {
+    // Il messaggio di JSON.parse cita il body: non va propagato.
+    throw new ImportFailure('format', 'JSON non valido');
+  }
+  const byCode = new Map<string, ScuolaRow>();
+  for (const raw of extractMiurRecords(json)) {
+    const row = normalizeMiurScuola(raw);
+    if (row === null) continue;
+    byCode.delete(row.codice_scuola);
+    byCode.set(row.codice_scuola, row);
+  }
+  return [...byCode.values()];
+}

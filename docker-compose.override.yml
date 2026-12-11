@@ -1,6 +1,25 @@
 # SVILUPPO: attivato da COMPOSE_FILE=docker-compose.yml;docker-compose.override.yml
 # in .env. Bind mount per hot-reload, build da Dockerfile.dev, porte DB esposte.
 
+# Bootstrap config SOLO sviluppo, condivisa da backend e worker. I valori segreti
+# si leggono da .env (vedi .env.example); in assenza valgono i placeholder di
+# sviluppo qui sotto, volutamente riconoscibili e mai validi fuori da questo override.
+x-backend-env: &backend-env
+  NODE_ENV: development
+  PUBLIC_PORT: 8080
+  PRIVATE_PORT: ""
+  ADMIN_PORT: 8081
+  APP_ENCRYPTION_KEYS: ${APP_ENCRYPTION_KEYS:-dev1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  APP_ENCRYPTION_ACTIVE_KID: ${APP_ENCRYPTION_ACTIVE_KID:-dev1}
+  ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+  ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:8081}
+  TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+  PRIVATE_ALLOWED_CIDRS: ${PRIVATE_ALLOWED_CIDRS:-}
+  DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  TEST_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379
+  LDAP_HOST: mock
+
 services:
 
   postgres:
@@ -26,24 +45,27 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:8081:8081"
-    # Bootstrap config SOLO sviluppo. I valori segreti si leggono da .env (vedi
-    # .env.example); in assenza valgono i placeholder di sviluppo qui sotto,
-    # volutamente riconoscibili e mai validi fuori da questo override.
     environment:
-      NODE_ENV: development
-      PUBLIC_PORT: 8080
-      PRIVATE_PORT: ""
-      ADMIN_PORT: 8081
-      APP_ENCRYPTION_KEYS: ${APP_ENCRYPTION_KEYS:-dev1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
-      APP_ENCRYPTION_ACTIVE_KID: ${APP_ENCRYPTION_ACTIVE_KID:-dev1}
-      ADMIN_SESSION_KEY: ${ADMIN_SESSION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
-      ADMIN_ORIGIN: ${ADMIN_ORIGIN:-http://localhost:8081}
-      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
-      PRIVATE_ALLOWED_CIDRS: ${PRIVATE_ALLOWED_CIDRS:-}
-      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      TEST_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-      REDIS_URL: redis://redis:6379
-      LDAP_HOST: mock
+      <<: *backend-env
+    volumes:
+      - ./apps/backend/src:/app/apps/backend/src:delegated
+    networks:
+      - varcopa-net
+
+  # Worker degli import (stessa immagine, ROLE=worker): nessuna porta pubblicata.
+  worker:
+    image: varcopa/backend:dev
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile.dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+      ROLE: worker
     volumes:
       - ./apps/backend/src:/app/apps/backend/src:delegated
     networks:

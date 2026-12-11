@@ -2,7 +2,8 @@ name: varcopa
 
 # PRODUZIONE: solo volumi named, nessun bind mount. Per lo sviluppo vedi
 # docker-compose.override.yml (attivato da COMPOSE_FILE in .env).
-# Per ora contiene solo Postgres e Redis; il backend viene aggiunto nei task successivi.
+# Per ora contiene solo Postgres e Redis; backend e worker (stessa immagine,
+# ROLE=worker) vengono aggiunti con l'immagine di produzione (in sviluppo sono nell'override).
 
 x-hardening: &hardening
   security_opt:

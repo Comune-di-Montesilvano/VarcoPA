@@ -1,20 +1,29 @@
 import 'reflect-metadata';
-import { Logger, type INestApplication } from '@nestjs/common';
+import { Logger, type INestApplication, type INestApplicationContext } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import { DataSource } from 'typeorm';
-import { BootstrapConfigError, loadBootstrapConfig } from './config/bootstrap-config.js';
+import { BootstrapConfigError, loadBootstrapConfig, type BootstrapConfig } from './config/bootstrap-config.js';
+import { runMigrationsLocked } from './database/run-migrations.js';
 import { ENTITIES, MIGRATIONS } from './database/schema.list.js';
 import { createSurfaceApp } from './http/create-surface-app.js';
 import { modulesFor } from './http/surface-modules.js';
 import type { SurfaceAppRole } from './http/surface.decorator.js';
 import { SharedModule } from './shared/shared.module.js';
 import { createCloseAll } from './shutdown.js';
+import { WorkerModule } from './worker/worker.module.js';
 
 const logger = new Logger('Bootstrap');
 
-async function startApi(): Promise<void> {
+/**
+ * Pool DB unico per processo (synchronize sempre false), migrazioni serializzate
+ * tra processi, chiusura unica (once-guard) per segnali e avvio fallito.
+ * `start` crea le app Nest e le aggiunge ad `apps`; se lancia, tutto viene chiuso.
+ */
+async function bootProcess(
+  start: (cfg: BootstrapConfig, dataSource: DataSource, apps: INestApplicationContext[]) => Promise<void>,
+): Promise<void> {
   const cfg = loadBootstrapConfig(process.env);
 
-  // Pool DB unico per processo, condiviso da tutti i listener; synchronize sempre false.
   const dataSource = await new DataSource({
     type: 'postgres',
     url: cfg.databaseUrl,
@@ -22,7 +31,7 @@ async function startApi(): Promise<void> {
     migrations: MIGRATIONS,
     synchronize: false,
   }).initialize();
-  const apps: INestApplication[] = [];
+  const apps: INestApplicationContext[] = [];
   // Unica chiusura (once-guard) per segnali e avvio fallito; non lancia mai.
   const closeAll = createCloseAll(apps, dataSource, (msg) => logger.error(msg));
 
@@ -34,8 +43,17 @@ async function startApi(): Promise<void> {
   process.once('SIGINT', () => onSignal('SIGINT'));
 
   try {
-    await dataSource.runMigrations();
+    await runMigrationsLocked(dataSource);
+    await start(cfg, dataSource, apps);
+  } catch (err) {
+    // L'errore originale arriva a main(), che esce con 1.
+    await closeAll();
+    throw err;
+  }
+}
 
+function startApi(): Promise<void> {
+  return bootProcess(async (cfg, dataSource, apps) => {
     const shared = SharedModule.forRoot({ config: cfg, dataSource });
     const listeners: [SurfaceAppRole, number][] =
       cfg.ports.private === null
@@ -54,21 +72,26 @@ async function startApi(): Promise<void> {
       await app.listen(port);
       logger.log(`listener ${role} sulla porta ${port}`);
     }
-  } catch (err) {
-    // L'errore originale arriva a main(), che esce con 1.
-    await closeAll();
-    throw err;
-  }
+  });
+}
+
+/** Worker: contesto Nest senza listener HTTP; import pianificati e manuali. */
+function startWorker(): Promise<void> {
+  return bootProcess(async (cfg, dataSource, apps) => {
+    const app = await NestFactory.createApplicationContext(
+      { module: class WorkerRootModule {}, imports: [SharedModule.forRoot({ config: cfg, dataSource }), WorkerModule] },
+      // abortOnError false: l'errore di avvio arriva a bootProcess, che chiude tutto.
+      { logger: ['log', 'warn', 'error'], abortOnError: false },
+    );
+    apps.push(app);
+    logger.log('worker avviato');
+  });
 }
 
 async function main(): Promise<void> {
   const role = process.env['ROLE']?.trim() || 'api';
   if (role === 'api') return startApi();
-  if (role === 'worker') {
-    // Task 9: avvio del worker.
-    logger.error('worker non ancora implementato');
-    process.exit(1);
-  }
+  if (role === 'worker') return startWorker();
   logger.error(`ROLE non valido: "${role}" (atteso api|worker)`);
   process.exit(1);
 }
