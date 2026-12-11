@@ -23,10 +23,11 @@ const realCfg = (over: Partial<LdapCfg> = {}): LdapCfg => ({
 interface Entry {
   dn: string;
   memberOf: string[];
+  sAMAccountName?: string;
 }
 
 /** Client ldapjs finto: credenziali valide per DN, voci restituite dalla ricerca. */
-function fakeClient(opts: { users?: Record<string, string>; entries?: Entry[]; bindError?: Error }) {
+function fakeClient(opts: { users?: Record<string, string>; entries?: Entry[]; bindError?: Error; sizeExceeded?: boolean }) {
   const calls = { binds: [] as string[], searches: [] as { base: string; options: ldapjs.SearchOptions }[], destroyed: false };
   const ee = new EventEmitter();
   const client: LdapClientLike = {
@@ -36,7 +37,13 @@ function fakeClient(opts: { users?: Record<string, string>; entries?: Entry[]; b
       if (opts.bindError) return void setImmediate(() => cb(opts.bindError ?? null));
       const svc = dn === realCfg().bindDn && password === 'svc-pass';
       const ok = svc || (opts.users?.[dn] !== undefined && opts.users[dn] === password);
-      setImmediate(() => cb(ok ? null : Object.assign(new Error('Invalid Credentials'), { name: 'InvalidCredentialsError', code: 49 })));
+      if (ok) return void setImmediate(() => cb(null));
+      const err = Object.assign(new Error('Invalid Credentials'), { name: 'InvalidCredentialsError', code: 49 });
+      // Come ldapjs 3 (sendResult): 'resultError' sul client PRIMA della callback.
+      setImmediate(() => {
+        ee.emit('resultError', err);
+        cb(err);
+      });
     },
     search(base, options, cb) {
       calls.searches.push({ base, options });
@@ -44,9 +51,15 @@ function fakeClient(opts: { users?: Record<string, string>; entries?: Entry[]; b
       setImmediate(() => {
         cb(null, res);
         for (const e of opts.entries ?? []) {
-          res.emit('searchEntry', {
-            pojo: { objectName: e.dn, attributes: [{ type: 'memberOf', values: e.memberOf }] },
-          });
+          const attributes = [{ type: 'memberOf', values: e.memberOf }];
+          if (e.sAMAccountName) attributes.push({ type: 'sAMAccountName', values: [e.sAMAccountName] });
+          res.emit('searchEntry', { pojo: { objectName: e.dn, attributes } });
+        }
+        if (opts.sizeExceeded) {
+          const err = Object.assign(new Error('Size Limit Exceeded'), { name: 'SizeLimitExceededError', code: 4 });
+          ee.emit('resultError', err);
+          res.emit('error', err);
+          return;
         }
         res.emit('end', { status: 0 });
       });
@@ -145,6 +158,22 @@ describe('LdapService (reale, client finto)', () => {
   it('password errata → null', async () => {
     const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }] });
     expect(await make(fake).svc.authenticate('mario', 'sbagliata')).toBeNull();
+  });
+
+  it('regressione: resultError emesso prima della callback (49) → null, non LdapUnavailableError', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }] });
+    await expect(make(fake).svc.authenticate('mario', 'sbagliata')).resolves.toBeNull();
+  });
+
+  it('regressione: sizeLimitExceeded (4) con resultError → null (ambiguo), nessun bind utente', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }], sizeExceeded: true });
+    await expect(make(fake).svc.authenticate('mario', 'pw')).resolves.toBeNull();
+    expect(fake.calls.binds).toEqual([realCfg().bindDn]);
+  });
+
+  it('username del principal = nome canonico della directory, non l\'input', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP], sAMAccountName: 'mario' }] });
+    expect(await make(fake).svc.authenticate('MARIO@comune.example', 'pw')).toEqual({ username: 'mario', role: 'admin' });
   });
 
   it('nessun gruppo mappato → null', async () => {

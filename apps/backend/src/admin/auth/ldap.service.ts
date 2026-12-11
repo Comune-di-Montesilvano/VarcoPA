@@ -36,7 +36,14 @@ const OP_TIMEOUT_MS = 5000;
 const TOTAL_TIMEOUT_MS = 10_000;
 const MAX_USERNAME = 256;
 const MAX_PASSWORD = 1024;
-const CLIENT_ERROR_EVENTS = ['error', 'connectError', 'setupError', 'connectTimeout', 'timeout', 'resultError'];
+/**
+ * Solo eventi di connessione. Mai 'resultError': ldapjs 3 lo emette per ogni
+ * risultato LDAP di errore (anche 49 InvalidCredentials e 4 sizeLimitExceeded)
+ * prima della callback, e trasformerebbe una password errata in "LDAP giu'".
+ */
+const CLIENT_ERROR_EVENTS = ['error', 'connectError', 'setupError', 'connectTimeout', 'timeout'];
+/** Attributi con il nome canonico dell'utente (AD, poi LDAP standard). */
+const CANONICAL_ATTRIBUTES = ['sAMAccountName', 'uid'];
 
 /** Credenziali simulate (solo LDAP_HOST=mock, mai in production). */
 const MOCK_USERS: readonly { username: string; password: string; role: AdminRole }[] = [
@@ -78,9 +85,11 @@ const isInvalidCredentials = (err: unknown): boolean =>
 interface UserEntry {
   dn: string;
   memberOf: string[];
+  /** Nome canonico dalla directory (sAMAccountName o uid), se presente. */
+  canonical: string | null;
 }
 
-/** Voce di ricerca ldapjs 3 (`pojo`) o 2 (`object`): DN e memberOf. */
+/** Voce di ricerca ldapjs 3 (`pojo`) o 2 (`object`): DN, memberOf, nome canonico. */
 function toUserEntry(entry: unknown): UserEntry | null {
   const raw = entry as {
     pojo?: { objectName?: unknown; attributes?: { type: string; values: unknown[] }[] };
@@ -89,14 +98,16 @@ function toUserEntry(entry: unknown): UserEntry | null {
   };
   const dn = raw.pojo?.objectName ?? raw.objectName ?? raw.object?.['dn'];
   if (typeof dn !== 'string' || dn === '') return null;
-  let values: unknown[] = [];
-  if (raw.pojo?.attributes) {
-    values = raw.pojo.attributes.filter((a) => a.type.toLowerCase() === 'memberof').flatMap((a) => a.values);
-  } else if (raw.object) {
-    const v = raw.object['memberOf'] ?? raw.object['memberof'];
-    values = Array.isArray(v) ? v : v === undefined ? [] : [v];
-  }
-  return { dn, memberOf: values.filter((v): v is string => typeof v === 'string') };
+  // Nomi di attributo senza maiuscole: i server li restituiscono con case diversi.
+  const attrs = new Map<string, string[]>();
+  const put = (type: string, values: unknown) => {
+    const list = (Array.isArray(values) ? values : values === undefined ? [] : [values]).filter((v): v is string => typeof v === 'string');
+    attrs.set(type.toLowerCase(), [...(attrs.get(type.toLowerCase()) ?? []), ...list]);
+  };
+  if (raw.pojo?.attributes) for (const a of raw.pojo.attributes) put(a.type, a.values);
+  else if (raw.object) for (const [k, v] of Object.entries(raw.object)) put(k, v);
+  const canonical = CANONICAL_ATTRIBUTES.map((a) => attrs.get(a.toLowerCase())?.[0]).find((v) => v !== undefined && v.trim() !== '');
+  return { dn, memberOf: attrs.get('memberof') ?? [], canonical: canonical?.trim() ?? null };
 }
 
 /**
@@ -158,7 +169,8 @@ export class LdapService {
         this.logger.warn('login LDAP riuscito ma utente senza gruppo mappato in LDAP_GROUP_ROLES');
         return null;
       }
-      return { username, role };
+      // Identita' dalla directory, non l'input (MARIO, mario, mario@comune.it → mario).
+      return { username: entry.canonical ?? username, role };
     });
   }
 
@@ -224,7 +236,7 @@ function search(client: LdapClientLike, base: string, filter: ldapjs.Filter): Pr
   return new Promise((resolve, reject) => {
     client.search(
       base,
-      { scope: 'sub', filter, attributes: ['memberOf'], sizeLimit: 2 },
+      { scope: 'sub', filter, attributes: ['memberOf', ...CANONICAL_ATTRIBUTES], sizeLimit: 2 },
       (err, res) => {
         if (err) return reject(err);
         const entries: UserEntry[] = [];
