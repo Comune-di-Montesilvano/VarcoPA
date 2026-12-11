@@ -79,6 +79,7 @@ jobs:
             mirror.gcr.io:443
             check.trivy.dev:443
             dl-cdn.alpinelinux.org:443
+            cdn.alpinelinux.org:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -241,6 +242,7 @@ jobs:
             mirror.gcr.io:443
             registry.npmjs.org:443
             dl-cdn.alpinelinux.org:443
+            cdn.alpinelinux.org:443
             get.trivy.dev:443
             check.trivy.dev:443
             fulcio.sigstore.dev:443
@@ -543,6 +545,7 @@ jobs:
             production.cloudflare.docker.com:443
             docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
             dl-cdn.alpinelinux.org:443
+            cdn.alpinelinux.org:443
             mcr.microsoft.com:443
             *.data.mcr.microsoft.com:443
             registry.npmjs.org:443
