@@ -67,9 +67,9 @@ x-backend-env: &backend-env
   LDAP_ADMIN_GROUP: ${LDAP_ADMIN_GROUP:-}
   LDAP_VIEWER_GROUP: ${LDAP_VIEWER_GROUP:-}
   LDAP_GROUP_ROLES: ${LDAP_GROUP_ROLES:-}
-  # CA dell'LDAP nel volume ldap_ca (vedi backend): ca.pem va caricato prima
-  # del deploy. Impostarla vuota per usare le CA di sistema dell'immagine.
-  LDAP_CA_FILE: ${LDAP_CA_FILE-/run/varcopa/ldap-ca/ca.pem}
+  # Non impostata: ca.pem del volume ldap_ca se presente, altrimenti CA di
+  # sistema dell'immagine (il certificato LDAP e' verificato comunque).
+  LDAP_CA_FILE: ${LDAP_CA_FILE:-}
 
 services:
 

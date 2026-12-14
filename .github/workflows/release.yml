@@ -502,8 +502,6 @@ jobs:
             echo "LDAP_BIND_DN=cn=smoke,dc=smoke,dc=invalid"
             echo "LDAP_BIND_PASSWORD=$(openssl rand -hex 16)"
             echo "LDAP_BASE_DN=dc=smoke,dc=invalid"
-            # Volume della CA vuoto nello smoke: CA di sistema.
-            echo "LDAP_CA_FILE="
             # Console in https autofirmato: provata qui, il proxy TLS esterno dall'e2e.
             echo "ADMIN_SELF_SIGNED_TLS=true"
           } > smoke.env
