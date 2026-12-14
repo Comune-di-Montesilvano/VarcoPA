@@ -11,7 +11,7 @@ set -euo pipefail
 
 COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml}
 PUBLIC=http://127.0.0.1:${PUBLIC_PORT_HOST:-20001}
-# ADMIN_TLS=1: console in https con certificato autofirmato (ADMIN_TLS_SELF_SIGNED_HOSTS).
+# ADMIN_TLS=1: console in https con certificato autofirmato (ADMIN_SELF_SIGNED_TLS).
 if [ "${ADMIN_TLS:-}" = 1 ]; then
   ADMIN=https://127.0.0.1:${ADMIN_PORT_HOST:-20002}
 else

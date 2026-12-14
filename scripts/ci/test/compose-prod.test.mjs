@@ -126,7 +126,7 @@ test('prod compose: rete dati internal, postgres e redis solo li\'', () => {
 
 test('prod compose: TLS autofirmato della console facoltativo, certificato persistente, healthcheck interno', () => {
   const fa = prod.services['frontend-admin'];
-  assert.equal(fa.environment.ADMIN_TLS_SELF_SIGNED_HOSTS, '${ADMIN_TLS_SELF_SIGNED_HOSTS:-}');
+  assert.equal(fa.environment.ADMIN_SELF_SIGNED_TLS, '${ADMIN_SELF_SIGNED_TLS:-}');
   assert.deepEqual(fa.volumes, ['admin_tls:/var/lib/varcopa-admin-tls']);
   assert.equal(prod.volumes.admin_tls.name, 'varcopa-admin-tls');
   // Healthcheck su un listener solo interno in http: vale anche con la porta 8080 in TLS.

@@ -124,7 +124,7 @@ podman compose -f docker-compose.yml --env-file .env pull
 podman compose -f docker-compose.yml --env-file .env up -d
 ```
 
-Console senza proxy TLS (solo IP, nessun record DNS): `ADMIN_TLS_SELF_SIGNED_HOSTS=<IP>`, `ADMIN_PUBLISH_ADDR` raggiungibile dalla LAN e `ADMIN_ORIGIN=https://<IP>:<ADMIN_PORT_HOST>`. Il container della console genera un certificato autofirmato per quell'IP e serve https sulla stessa porta (http rediretto). Il browser chiede di accettare il certificato: confrontare l'impronta SHA-256 con quella nel log del container `frontend-admin`.
+Console senza proxy TLS (test su IP, nessun record DNS): `ADMIN_SELF_SIGNED_TLS=true`, `ADMIN_PUBLISH_ADDR` raggiungibile dalla LAN e `ADMIN_ORIGIN=https://<IP>:<ADMIN_PORT_HOST>`. Il container della console serve https con un certificato autofirmato sulla stessa porta (http rediretto); il browser avvisa, si accetta una volta.
 
 Versione in esercizio: `GET /public/status` → `{"status":"ok","version":"vX.Y.Z"}` (senza chiave e senza rate limit, adatto al monitoraggio), anche in fondo alla sidebar della console. Viene dal build-arg `APP_VERSION` delle immagini: con `IMAGE_TAG` non impostato (`latest`) è l'ultimo tag rilasciato.
 

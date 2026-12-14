@@ -191,9 +191,9 @@ services:
     environment:
       # Porta del listener admin del backend sulla rete interna.
       ADMIN_PORT: "8081"
-      # IP/nomi della console per un certificato autofirmato (https sulla
-      # stessa porta), senza proxy TLS davanti. Vuota = http dietro il proxy TLS.
-      ADMIN_TLS_SELF_SIGNED_HOSTS: ${ADMIN_TLS_SELF_SIGNED_HOSTS:-}
+      # true = https con certificato autofirmato sulla stessa porta, senza
+      # proxy TLS davanti. Vuota = http dietro il proxy TLS.
+      ADMIN_SELF_SIGNED_TLS: ${ADMIN_SELF_SIGNED_TLS:-}
     volumes:
       - admin_tls:/var/lib/varcopa-admin-tls
     ports:
