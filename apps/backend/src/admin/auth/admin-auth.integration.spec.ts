@@ -419,7 +419,7 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
 
     it('login riuscito: principal con il nome canonico della directory; marker authRealSeen scritto', async () => {
       const r = await ldapLogin('mario@comune.example', 'giusta').expect(200);
-      expect(r.body).toEqual({ username: 'mario', role: 'admin' });
+      expect(r.body).toEqual({ username: 'mario', role: 'admin', version: 'dev' });
       const audit = (await ds.query(`select actor from admin_audit where action = 'auth.login'`)) as { actor: string }[];
       expect(audit).toEqual([{ actor: 'mario' }]);
       expect(await runtime.settings.get('system.authRealSeen')).toEqual(expect.any(String));
