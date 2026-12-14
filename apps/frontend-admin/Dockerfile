@@ -35,7 +35,11 @@ FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c68
 # l'immagine base venga ripubblicata. L'immagine gira come utente nginx (101).
 ARG PKG_REFRESH=none
 USER root
-RUN apk upgrade --no-cache
+# openssl: certificato autofirmato della console (16-admin-tls.sh); la cartella
+# del volume admin_tls e' dell'utente nginx (copiata nel volume al primo avvio).
+RUN apk upgrade --no-cache \
+ && apk add --no-cache openssl \
+ && install -d -o 101 -g 101 -m 700 /var/lib/varcopa-admin-tls
 USER 101
 # Porta del listener admin del backend (sovrascrivibile dal compose).
 ENV ADMIN_PORT=8081
@@ -44,5 +48,5 @@ COPY --from=build /app/apps/frontend-admin/dist /usr/share/nginx/html
 # Template: 20-envsubst-on-templates.sh lo scrive in /etc/nginx/conf.d/default.conf.
 COPY apps/frontend-admin/nginx/default.conf /etc/nginx/templates/default.conf.template
 COPY apps/frontend-admin/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
-COPY --chmod=755 apps/frontend-admin/nginx/15-resolver.sh /docker-entrypoint.d/
+COPY --chmod=755 apps/frontend-admin/nginx/15-resolver.sh apps/frontend-admin/nginx/16-admin-tls.sh /docker-entrypoint.d/
 EXPOSE 8080

@@ -191,6 +191,11 @@ services:
     environment:
       # Porta del listener admin del backend sulla rete interna.
       ADMIN_PORT: "8081"
+      # true = https con certificato autofirmato sulla stessa porta, senza
+      # proxy TLS davanti. Vuota = http dietro il proxy TLS.
+      ADMIN_SELF_SIGNED_TLS: ${ADMIN_SELF_SIGNED_TLS:-}
+    volumes:
+      - admin_tls:/var/lib/varcopa-admin-tls
     ports:
       - "${ADMIN_PUBLISH_ADDR:-127.0.0.1}:${ADMIN_PORT_HOST:-20002}:8080"
     depends_on:
@@ -200,7 +205,7 @@ services:
     networks:
       - varcopa-net
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8079/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -222,3 +227,5 @@ volumes:
   redis_data:
   ldap_ca:
     name: varcopa-ldap-ca
+  admin_tls:
+    name: varcopa-admin-tls

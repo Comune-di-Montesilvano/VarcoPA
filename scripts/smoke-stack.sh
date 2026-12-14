@@ -11,7 +11,12 @@ set -euo pipefail
 
 COMPOSE=${COMPOSE:-docker compose -f docker-compose.yml}
 PUBLIC=http://127.0.0.1:${PUBLIC_PORT_HOST:-20001}
-ADMIN=http://127.0.0.1:${ADMIN_PORT_HOST:-20002}
+# ADMIN_TLS=1: console in https con certificato autofirmato (ADMIN_SELF_SIGNED_TLS).
+if [ "${ADMIN_TLS:-}" = 1 ]; then
+  ADMIN=https://127.0.0.1:${ADMIN_PORT_HOST:-20002}
+else
+  ADMIN=http://127.0.0.1:${ADMIN_PORT_HOST:-20002}
+fi
 
 fail() {
   echo "::error::$*"
@@ -60,10 +65,15 @@ code=$(status "$PUBLIC/public//scuole" --path-as-is)
 ok "listener admin non raggiungibile dalla porta pubblica, path non canonici rifiutati"
 
 # Console admin: SPA servita e proxy /api/admin verso backend:8081 (sessione assente → 401).
-[ "$(status "$ADMIN/")" = 200 ] || fail "$ADMIN/ non servito"
-code=$(status "$ADMIN/api/admin/auth/me")
+[ "$(status "$ADMIN/" -k)" = 200 ] || fail "$ADMIN/ non servito"
+code=$(status "$ADMIN/api/admin/auth/me" -k)
 [ "$code" = 401 ] || fail "$ADMIN/api/admin/auth/me: $code (atteso 401: proxy verso il listener admin)"
 ok "console admin e proxy verso il listener admin"
+if [ "${ADMIN_TLS:-}" = 1 ]; then
+  plain="http://127.0.0.1:${ADMIN_PORT_HOST:-20002}/"
+  [ "$(status "$plain")" = 301 ] || fail "$plain: http in chiaro sulla porta TLS non rediretto (atteso 301)"
+  ok "console in https con certificato autofirmato, http rediretto"
+fi
 
 # Flag del container (un `touch` fallirebbe comunque per i permessi di un utente non root).
 for svc in postgres redis backend worker frontend-admin; do

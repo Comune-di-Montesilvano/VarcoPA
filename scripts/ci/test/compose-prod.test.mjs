@@ -124,6 +124,15 @@ test('prod compose: rete dati internal, postgres e redis solo li\'', () => {
   assert.deepEqual(onData, ['backend', 'postgres', 'redis', 'worker']);
 });
 
+test('prod compose: TLS autofirmato della console facoltativo, certificato persistente, healthcheck interno', () => {
+  const fa = prod.services['frontend-admin'];
+  assert.equal(fa.environment.ADMIN_SELF_SIGNED_TLS, '${ADMIN_SELF_SIGNED_TLS:-}');
+  assert.deepEqual(fa.volumes, ['admin_tls:/var/lib/varcopa-admin-tls']);
+  assert.equal(prod.volumes.admin_tls.name, 'varcopa-admin-tls');
+  // Healthcheck su un listener solo interno in http: vale anche con la porta 8080 in TLS.
+  assert.deepEqual(fa.healthcheck.test, ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:8079/healthz']);
+});
+
 test('prod compose: frontend-admin solo sulla rete app condivisa con il backend', () => {
   assert.deepEqual(prod.services['frontend-admin'].networks, ['varcopa-net']);
   assert.ok(prod.services.backend.networks.includes('varcopa-net'));
