@@ -263,7 +263,7 @@ export function loadBootstrapConfig(
   const mock = ldapHost === 'mock';
   if (isProd && mock) fail('In production LDAP_HOST=mock non e\' consentito');
   if (!mock && !/^ldaps?:\/\//.test(ldapHost)) fail('LDAP_HOST: atteso mock oppure URL ldaps://host:porta');
-  if (isProd && !ldapHost.startsWith('ldaps://')) fail('In production LDAP_HOST deve usare ldaps:// (TLS obbligatorio)');
+  // ldap:// in chiaro ammesso anche in production (AD senza LDAPS): avviso all'avvio (ldap-report.ts).
   const ldapBaseDn = mock ? (env['LDAP_BASE_DN']?.trim() ?? '') : required(env, 'LDAP_BASE_DN');
   const ldapAccess = mock
     ? { bindDn: null, bindPassword: null, baseDn: ldapBaseDn, userDomain: null }

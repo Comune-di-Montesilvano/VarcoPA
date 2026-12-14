@@ -64,7 +64,8 @@ describe('loadBootstrapConfig', () => {
   it('rifiuta activeKid assente dal keyring', () => bad({ APP_ENCRYPTION_ACTIVE_KID: 'k9' }, /APP_ENCRYPTION_ACTIVE_KID.*non e' presente/));
   it('rifiuta ADMIN_SESSION_KEY sotto 48 byte', () => bad({ ADMIN_SESSION_KEY: b64(32) }, /ADMIN_SESSION_KEY.*48 byte/));
   it('in production rifiuta LDAP mock', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'mock' }, /LDAP_HOST=mock/));
-  it('in production rifiuta ldap:// in chiaro', () => bad({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' }, /ldaps/));
+  it('in production accetta ldap:// in chiaro (AD senza LDAPS; avviso all\'avvio)', () =>
+    expect(load({ NODE_ENV: 'production', LDAP_HOST: 'ldap://dc:389' }).ldap.url).toBe('ldap://dc:389'));
   describe('production: chiavi segnaposto e origin admin', () => {
     const prod = { NODE_ENV: 'production' };
     const noValueLeak = (over: NodeJS.ProcessEnv, name: RegExp, secret: string) => {
