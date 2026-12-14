@@ -55,19 +55,23 @@ const quote = (raw: string) => JSON.stringify(raw.slice(0, 80));
 
 /**
  * Origine canonica "scheme://host[:porta]" (http/https), come la serializza il
- * browser nell'header Origin: senza path, query, credenziali o "/" finale.
+ * browser nell'header Origin. Tollera cio' che si incolla dalla barra degli
+ * indirizzi: spazi attorno, un solo "/" finale, host in maiuscolo. Rifiuta
+ * path, query, frammento e credenziali.
  */
 export function normalizeOrigin(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_ORIGIN_LENGTH) {
     throw new PublicKeyInputError('origine non valida');
   }
+  const trimmed = raw.trim();
+  const candidate = trimmed.endsWith('/') && !trimmed.endsWith('//') ? trimmed.slice(0, -1) : trimmed;
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(candidate);
   } catch {
     throw new PublicKeyInputError(`origine non valida: ${quote(raw)}`);
   }
-  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.origin !== raw) {
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.origin.toLowerCase() !== candidate.toLowerCase()) {
     throw new PublicKeyInputError(`origine non valida: ${quote(raw)} (atteso scheme://host[:porta])`);
   }
   return url.origin;
