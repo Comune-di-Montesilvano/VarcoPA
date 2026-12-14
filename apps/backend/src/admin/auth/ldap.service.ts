@@ -79,6 +79,26 @@ export function normalizeDn(dn: string): string {
     .toLowerCase();
 }
 
+/** Primo RDN del DN, solo se CN: valore senza escape, minuscolo (null altrimenti). */
+export function groupCn(dn: string): string | null {
+  let value = '';
+  let i = dn.indexOf('=');
+  if (i < 0 || dn.slice(0, i).trim().toLowerCase() !== 'cn') return null;
+  for (i += 1; i < dn.length; i++) {
+    const c = dn[i] as string;
+    if (c === '\\' && i + 1 < dn.length) value += dn[++i];
+    else if (c === ',' || c === '+') break;
+    else value += c;
+  }
+  return value.trim().toLowerCase();
+}
+
+/**
+ * Username ammesso nel bind come utente (UPN costruito dall'input): solo
+ * caratteri di sAMAccountName senza separatori di UPN/DN/filtro.
+ */
+const USER_BIND_USERNAME = /^[A-Za-z0-9._-]{1,64}$/;
+
 const isInvalidCredentials = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && ((err as { code?: unknown }).code === 49 || (err as { name?: unknown }).name === 'InvalidCredentialsError');
 
@@ -123,6 +143,7 @@ export class LdapService {
   private readonly createClient: (options: ldapjs.ClientOptions) => LdapClientLike;
   private readonly tlsOptions: { ca?: Buffer; rejectUnauthorized: true } | undefined;
   private readonly groupRoles: Map<string, AdminRole>;
+  private readonly groupNameRoles: Map<string, AdminRole>;
 
   constructor(
     private readonly cfg: LdapConfig,
@@ -136,16 +157,20 @@ export class LdapService {
         ? { ca: (deps.readFile ?? ((path: string) => readFileSync(path)))(cfg.caFile), rejectUnauthorized: true }
         : { rejectUnauthorized: true };
     }
-    this.groupRoles = new Map(Object.entries(cfg.groupRoles).map(([dn, role]) => [normalizeDn(dn), role]));
+    const entries = Object.entries(cfg.groupRoles);
+    this.groupRoles = new Map(entries.filter(([k]) => k.includes('=')).map(([dn, role]) => [normalizeDn(dn), role]));
+    this.groupNameRoles = new Map(entries.filter(([k]) => !k.includes('=')).map(([name, role]) => [name.trim().toLowerCase(), role]));
   }
 
   async authenticate(username: string, password: string): Promise<AdminPrincipal | null> {
     if (typeof username !== 'string' || typeof password !== 'string') return null;
     if (username === '' || password === '' || username.length > MAX_USERNAME || password.length > MAX_PASSWORD) return null;
     if (this.cfg.mock) return this.mockAuthenticate(username, password);
+    if (this.cfg.bindDn === null) return this.authenticateAsUser(username, password);
+    const { bindDn, bindPassword } = this.cfg;
     return this.withClient(async (client) => {
       try {
-        await bind(client, this.cfg.bindDn, this.cfg.bindPassword);
+        await bind(client, bindDn, bindPassword ?? '');
       } catch (err) {
         throw new LdapUnavailableError(`bind dell'account di servizio fallito: ${describe(err)}`);
       }
@@ -164,22 +189,61 @@ export class LdapService {
         if (isInvalidCredentials(err)) return null;
         throw new LdapUnavailableError(`bind utente fallito: ${describe(err)}`);
       }
-      const role = this.roleOf(entry.memberOf);
-      if (role === null) {
-        this.logger.warn('login LDAP riuscito ma utente senza gruppo mappato in LDAP_GROUP_ROLES');
-        return null;
-      }
-      // Identita' dalla directory, non l'input (MARIO, mario, mario@comune.it → mario).
-      if (entry.canonical === null) {
-        this.logger.warn('utente LDAP senza sAMAccountName/uid: si usa lo username digitato (minuscolo)');
-        return { username: username.trim().toLowerCase(), role };
-      }
-      return { username: entry.canonical, role };
+      return this.principalOf(entry, username);
     });
   }
 
+  /**
+   * Senza account di servizio: bind con UPN <utente>@<dominio> (username
+   * validato, nessun metacarattere), poi ricerca della propria voce con le
+   * credenziali dell'utente per memberOf e nome canonico.
+   */
+  private authenticateAsUser(username: string, password: string): Promise<AdminPrincipal | null> {
+    const name = username.trim().toLowerCase();
+    if (!USER_BIND_USERNAME.test(name)) return Promise.resolve(null);
+    const upn = `${name}@${this.cfg.userDomain ?? ''}`;
+    return this.withClient(async (client) => {
+      try {
+        await bind(client, upn, password);
+      } catch (err) {
+        if (isInvalidCredentials(err)) return null;
+        throw new LdapUnavailableError(`bind utente fallito: ${describe(err)}`);
+      }
+      let found: { entries: UserEntry[]; truncated: boolean };
+      try {
+        found = await search(client, this.cfg.baseDn, userLookupFilter(name));
+      } catch (err) {
+        throw new LdapUnavailableError(`ricerca utente fallita: ${describe(err)}`);
+      }
+      const [entry] = found.entries;
+      if (found.truncated || found.entries.length !== 1 || !entry) return null;
+      return this.principalOf(entry, name);
+    });
+  }
+
+  private principalOf(entry: UserEntry, username: string): AdminPrincipal | null {
+    const role = this.roleOf(entry.memberOf);
+    if (role === null) {
+      this.logger.warn('login LDAP riuscito ma utente senza gruppo mappato (LDAP_ADMIN_GROUP, LDAP_VIEWER_GROUP, LDAP_GROUP_ROLES)');
+      return null;
+    }
+    // Identita' dalla directory, non l'input (MARIO, mario, mario@comune.it → mario).
+    if (entry.canonical === null) {
+      this.logger.warn('utente LDAP senza sAMAccountName/uid: si usa lo username digitato (minuscolo)');
+      return { username: username.trim().toLowerCase(), role };
+    }
+    return { username: entry.canonical, role };
+  }
+
   private roleOf(memberOf: string[]): AdminRole | null {
-    const roles = new Set(memberOf.map((dn) => this.groupRoles.get(normalizeDn(dn))).filter((r) => r !== undefined));
+    const roles = new Set(
+      memberOf
+        .flatMap((dn) => {
+          const cn = groupCn(dn);
+          return [this.groupRoles.get(normalizeDn(dn)), cn === null ? undefined : this.groupNameRoles.get(cn)];
+        })
+        .filter((r) => r !== undefined),
+    );
     if (roles.has('admin')) return 'admin';
     if (roles.has('viewer')) return 'viewer';
     return null;

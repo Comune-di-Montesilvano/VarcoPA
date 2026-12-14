@@ -24,7 +24,7 @@ const cfg = {
   sessionKey: Buffer.alloc(48, 3),
   // Il peer di supertest e' loopback: XFF stabilisce l'IP client di ogni test.
   trustedProxyCidrs: ['127.0.0.0/8', '::1/128'],
-  ldap: { url: 'mock', mock: true, bindDn: '', bindPassword: '', baseDn: '', groupRoles: {}, caFile: null },
+  ldap: { url: 'mock', mock: true, bindDn: '', bindPassword: '', baseDn: '', groupRoles: {}, caFile: null, userDomain: null },
 } as unknown as BootstrapConfig;
 
 /** Controller di sola prova per la guardia (le route admin reali arrivano con Task 14). */
@@ -235,7 +235,7 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
     it('LDAP irraggiungibile → 503 { errore }, il tentativo non consuma il limite', async () => {
       const realCfg = {
         ...cfg,
-        ldap: { url: 'ldap://127.0.0.1:1', mock: false, bindDn: 'cn=svc', bindPassword: 'svc', baseDn: 'dc=x', groupRoles: {}, caFile: null },
+        ldap: { url: 'ldap://127.0.0.1:1', mock: false, bindDn: 'cn=svc', bindPassword: 'svc', baseDn: 'dc=x', groupRoles: {}, caFile: null, userDomain: null },
       } as BootstrapConfig;
       const down = await createSurfaceApp(
         'admin',
@@ -404,7 +404,7 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
     beforeEach(async () => {
       const ldapCfg = {
         ...cfg,
-        ldap: { url, mock: false, bindDn: SVC_DN, bindPassword: 'svc-pass', baseDn: BASE, groupRoles: { [ADMIN_GROUP]: 'admin' }, caFile: null },
+        ldap: { url, mock: false, bindDn: SVC_DN, bindPassword: 'svc-pass', baseDn: BASE, groupRoles: { [ADMIN_GROUP]: 'admin' }, caFile: null, userDomain: null },
       } as BootstrapConfig;
       ldapApp = await createSurfaceApp(
         'admin',

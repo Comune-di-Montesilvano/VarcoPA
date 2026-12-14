@@ -17,9 +17,13 @@ export interface BootstrapConfig {
   ldap: {
     url: string;
     mock: boolean;
-    bindDn: string;
-    bindPassword: string;
+    /** null = nessun account di servizio: bind come <utente>@userDomain. */
+    bindDn: string | null;
+    bindPassword: string | null;
     baseDn: string;
+    /** Suffisso UPN per il bind come utente; null con l'account di servizio. */
+    userDomain: string | null;
+    /** Chiave = DN completo del gruppo, oppure solo il nome (CN) se senza "=". */
     groupRoles: Record<string, 'admin' | 'viewer'>;
     caFile: string | null;
   };
@@ -159,7 +163,40 @@ function parseGroupRoles(env: NodeJS.ProcessEnv): Record<string, 'admin' | 'view
     }
     out[dn] = role;
   }
+  const admin = env['LDAP_ADMIN_GROUP']?.trim();
+  const viewer = env['LDAP_VIEWER_GROUP']?.trim();
+  if (admin && viewer && admin.toLowerCase() === viewer.toLowerCase()) {
+    fail('LDAP_VIEWER_GROUP: deve essere diverso da LDAP_ADMIN_GROUP');
+  }
+  if (viewer) out[viewer] = 'viewer';
+  if (admin) out[admin] = 'admin';
   return out;
+}
+
+const DOMAIN_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
+/**
+ * Account di servizio (LDAP_BIND_DN + LDAP_BIND_PASSWORD, entrambi o nessuno)
+ * oppure bind come utente con UPN <utente>@<dominio>: dominio da
+ * LDAP_USER_DOMAIN o dai DC di LDAP_BASE_DN.
+ */
+function ldapBind(env: NodeJS.ProcessEnv, baseDn: string): { bindDn: string | null; bindPassword: string | null; userDomain: string | null } {
+  const bindDn = env['LDAP_BIND_DN']?.trim() || null;
+  const bindPassword = env['LDAP_BIND_PASSWORD']?.trim() ? (env['LDAP_BIND_PASSWORD'] as string) : null;
+  if (bindDn && !bindPassword) fail("Variabile d'ambiente obbligatoria mancante: LDAP_BIND_PASSWORD (richiesta con LDAP_BIND_DN)");
+  if (!bindDn && bindPassword) fail('LDAP_BIND_PASSWORD impostata senza LDAP_BIND_DN');
+  if (bindDn) return { bindDn, bindPassword, userDomain: null };
+  const explicit = env['LDAP_USER_DOMAIN']?.trim().toLowerCase();
+  const fromBase = baseDn
+    .split(',')
+    .map((rdn) => rdn.trim().split('='))
+    .filter(([k, v]) => k?.trim().toLowerCase() === 'dc' && v)
+    .map(([, v]) => (v as string).trim().toLowerCase())
+    .join('.');
+  const userDomain = explicit || fromBase;
+  if (!userDomain) fail('LDAP_USER_DOMAIN: obbligatoria senza LDAP_BIND_DN se LDAP_BASE_DN non contiene DC=');
+  if (!DOMAIN_PATTERN.test(userDomain)) fail(`LDAP_USER_DOMAIN: dominio non valido "${userDomain}"`);
+  return { bindDn: null, bindPassword: null, userDomain };
 }
 
 export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
@@ -209,6 +246,10 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
   if (isProd && mock) fail('In production LDAP_HOST=mock non e\' consentito');
   if (!mock && !/^ldaps?:\/\//.test(ldapHost)) fail('LDAP_HOST: atteso mock oppure URL ldaps://host:porta');
   if (isProd && !ldapHost.startsWith('ldaps://')) fail('In production LDAP_HOST deve usare ldaps:// (TLS obbligatorio)');
+  const ldapBaseDn = mock ? (env['LDAP_BASE_DN']?.trim() ?? '') : required(env, 'LDAP_BASE_DN');
+  const ldapAccess = mock
+    ? { bindDn: null, bindPassword: null, baseDn: ldapBaseDn, userDomain: null }
+    : { ...ldapBind(env, ldapBaseDn), baseDn: ldapBaseDn };
 
   return {
     nodeEnv,
@@ -224,9 +265,7 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
     ldap: {
       url: ldapHost,
       mock,
-      bindDn: mock ? (env['LDAP_BIND_DN'] ?? '') : required(env, 'LDAP_BIND_DN'),
-      bindPassword: mock ? (env['LDAP_BIND_PASSWORD'] ?? '') : required(env, 'LDAP_BIND_PASSWORD'),
-      baseDn: mock ? (env['LDAP_BASE_DN'] ?? '') : required(env, 'LDAP_BASE_DN'),
+      ...ldapAccess,
       groupRoles: parseGroupRoles(env),
       caFile: env['LDAP_CA_FILE']?.trim() || null,
     },
