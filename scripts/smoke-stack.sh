@@ -43,6 +43,15 @@ grep -q '"errore"' <<<"$legacy" || fail "/scuole.php senza body JSON d'errore"
 [ "$(status "$PUBLIC/public/scuole")" = 503 ] || fail "/public/scuole senza versione attiva non risponde 503"
 ok "listener pubblico: healthz, sensore /scuole.php (410), /public/scuole (503 senza import)"
 
+# Versione dentro l'immagine (build-arg APP_VERSION): EXPECTED_VERSION dal workflow.
+if [ -n "${EXPECTED_VERSION:-}" ]; then
+  st=$(curl -sS "$PUBLIC/public/status") || fail "$PUBLIC/public/status non raggiungibile"
+  case "$st" in
+    *"\"version\":\"$EXPECTED_VERSION\""*) ok "versione in esercizio: $EXPECTED_VERSION" ;;
+    *) fail "/public/status: versione attesa $EXPECTED_VERSION, risposta $st" ;;
+  esac
+fi
+
 # Il listener admin non e' mai sul listener pubblico; path non canonici rifiutati.
 code=$(status "$PUBLIC/api/admin/auth/me")
 [ "$code" = 404 ] || fail "/api/admin sul listener pubblico: $code (atteso 404)"

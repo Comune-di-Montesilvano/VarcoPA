@@ -223,6 +223,11 @@ code {
   color: #c7e0ea;
 }
 
+.sidebar__version {
+  font-size: 0.75rem;
+  color: #c7e0ea;
+}
+
 .main {
   padding: 2rem clamp(1rem, 3vw, 2.5rem) 3rem;
   min-width: 0;

@@ -12,7 +12,7 @@ import type { RateLimitService } from './rate-limit.service.js';
  * Path sotto /public esenti da chiave e rate limit (confronto esatto,
  * case-sensitive). /public/healthz: healthcheck del compose (http/health.controller.ts).
  */
-export const PUBLIC_ACCESS_EXEMPT_PATHS: ReadonlySet<string> = new Set(['/public/healthz']);
+export const PUBLIC_ACCESS_EXEMPT_PATHS: ReadonlySet<string> = new Set(['/public/healthz', '/public/status']);
 
 export const RATE_LIMIT_WINDOW_SEC = 60;
 /** Richieste al minuto per chiave verificata e IP troncato. */

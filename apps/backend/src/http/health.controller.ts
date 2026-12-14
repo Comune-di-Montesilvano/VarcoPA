@@ -1,4 +1,5 @@
-import { Controller, Get, HttpCode, Module } from '@nestjs/common';
+import { Controller, Get, Header, HttpCode, Module } from '@nestjs/common';
+import { appVersion } from './app-version.js';
 import { Surface } from './surface.decorator.js';
 
 /**
@@ -13,6 +14,16 @@ export class HealthController {
   @Get('healthz')
   @HttpCode(204)
   healthz(): void {}
+
+  /**
+   * GET /public/status → versione in esercizio (monitoraggio, es. Uptime
+   * Kuma). Esente come healthz; nessun dato di DB, Redis o configurazione.
+   */
+  @Get('status')
+  @Header('Cache-Control', 'no-store')
+  status(): { status: 'ok'; version: string } {
+    return { status: 'ok', version: appVersion() };
+  }
 }
 
 @Module({ controllers: [HealthController] })

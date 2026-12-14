@@ -146,14 +146,14 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
       expect(setCookie).toMatch(/^vpa_admin=[A-Za-z0-9_-]{43};/);
       expect(setCookie).toContain('Path=/api/admin');
       expect(setCookie).not.toMatch(/Domain=/i);
-      expect(r.body).toEqual({ username: 'admin', role: 'admin' });
+      expect(r.body).toEqual({ username: 'admin', role: 'admin', version: 'dev' });
       expect(r.headers['cache-control']).toBe('no-store');
     });
 
-    it('GET /me restituisce solo username e ruolo', async () => {
+    it('GET /me restituisce solo username, ruolo e versione dell\'applicazione', async () => {
       const viewer = await agentAs('viewer');
       const r = await viewer.get('/api/admin/auth/me').expect(200);
-      expect(r.body).toEqual({ username: 'viewer', role: 'viewer' });
+      expect(r.body).toEqual({ username: 'viewer', role: 'viewer', version: 'dev' });
       expect(r.headers['cache-control']).toBe('no-store');
     });
 
@@ -419,7 +419,7 @@ describe('autenticazione admin (Postgres, LDAP mock)', () => {
 
     it('login riuscito: principal con il nome canonico della directory; marker authRealSeen scritto', async () => {
       const r = await ldapLogin('mario@comune.example', 'giusta').expect(200);
-      expect(r.body).toEqual({ username: 'mario', role: 'admin' });
+      expect(r.body).toEqual({ username: 'mario', role: 'admin', version: 'dev' });
       const audit = (await ds.query(`select actor from admin_audit where action = 'auth.login'`)) as { actor: string }[];
       expect(audit).toEqual([{ actor: 'mario' }]);
       expect(await runtime.settings.get('system.authRealSeen')).toEqual(expect.any(String));

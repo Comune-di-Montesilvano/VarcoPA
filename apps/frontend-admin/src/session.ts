@@ -4,6 +4,8 @@ export type Role = 'admin' | 'viewer';
 export interface AdminUser {
   username: string;
   role: Role;
+  /** Versione dell'applicazione (tag di release o "dev"). */
+  version?: string;
 }
 
 /**

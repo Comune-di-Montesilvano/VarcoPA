@@ -51,6 +51,21 @@ describe('GET /public/healthz (healthcheck del compose)', () => {
     expect(recorded).toEqual([401]);
   });
 
+  it('GET /public/status: versione, senza chiave, mai rate limited ne\' osservato', async () => {
+    const before = recorded.length;
+    process.env['APP_VERSION'] = 'v9.8.7';
+    try {
+      for (let i = 0; i < 70; i++) {
+        const res = await http().get('/public/status').expect(200);
+        expect(res.body).toEqual({ status: 'ok', version: 'v9.8.7' });
+        expect(res.headers['cache-control']).toBe('no-store');
+      }
+    } finally {
+      delete process.env['APP_VERSION'];
+    }
+    expect(recorded.length).toBe(before);
+  });
+
   it('solo GET/HEAD: POST rifiutato dall\'hardening', async () => {
     await http().head('/public/healthz').expect(204);
     await http().post('/public/healthz').expect(405);

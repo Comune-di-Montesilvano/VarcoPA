@@ -28,6 +28,7 @@ import type { AdminPrincipal } from './admin-principal.js';
 import { AdminSessionsService } from './admin-sessions.service.js';
 import { markRealAuthSeen } from './auth-mode-lock.js';
 import { LdapService, LdapUnavailableError } from './ldap.service.js';
+import { appVersion } from '../../http/app-version.js';
 
 export const LOGIN_OPTIONS: unique symbol = Symbol('varcopa:admin-login-options');
 export interface LoginOptions {
@@ -98,7 +99,7 @@ export class AdminAuthController {
   @Post('login')
   @HttpCode(200)
   @Scope(ADMIN_SCOPES.anonymous)
-  async login(@Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<AdminPrincipal> {
+  async login(@Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<AdminPrincipal & { version: string }> {
     const started = Date.now();
     let credentials: { username: string; password: string };
     try {
@@ -159,7 +160,7 @@ export class AdminAuthController {
     const token = await this.sessions.create(principal);
     await this.audit.log({ actor: principal.username, action: 'auth.login', target: AUDIT_TARGET, after: { role: principal.role, ip: ipTrunc } });
     setSessionCookie(res, token);
-    return { username: principal.username, role: principal.role };
+    return { username: principal.username, role: principal.role, version: appVersion() };
   }
 
   @Post('logout')
@@ -178,9 +179,9 @@ export class AdminAuthController {
 
   @Get('me')
   @Scope(ADMIN_SCOPES.read)
-  me(@Req() req: Request): AdminPrincipal {
+  me(@Req() req: Request): AdminPrincipal & { version: string } {
     const p = req.adminPrincipal as AdminPrincipal;
-    return { username: p.username, role: p.role };
+    return { username: p.username, role: p.role, version: appVersion() };
   }
 
   /** Lock del mock LDAP (auth-mode-lock): errori registrati, mai bloccanti per il login. */
