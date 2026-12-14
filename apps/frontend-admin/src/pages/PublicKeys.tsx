@@ -35,7 +35,7 @@ function KeyFields({ idPrefix, name, setName, origins, setOrigins, allowServer, 
       <div className="field">
         <label htmlFor={`${idPrefix}-origins`}>Origini ammesse</label>
         <textarea id={`${idPrefix}-origins`} value={origins} onChange={(e) => setOrigins(e.target.value)} rows={3} className="mono" aria-describedby={`${idPrefix}-origins-h`} />
-        <p id={`${idPrefix}-origins-h`} className="hint">Una per riga, nella forma https://www.comune.example (senza percorso).</p>
+        <p id={`${idPrefix}-origins-h`} className="hint">Una per riga, nella forma https://www.comune.example (senza percorso; lo «/» finale si toglie da solo).</p>
       </div>
       <div className="field field--check">
         <input id={`${idPrefix}-srv`} type="checkbox" checked={allowServer} onChange={(e) => setAllowServer(e.target.checked)} />

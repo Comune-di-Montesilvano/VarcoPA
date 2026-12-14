@@ -32,6 +32,11 @@ describe('adminKeyOrigin', () => {
     expect(adminKeyOrigin(o, 'production')).toBe(o);
   });
 
+  it.each(['https://www.comune.example/', 'https://WWW.comune.example', ' https://www.comune.example '])(
+    'normalizza %s (incollato dalla barra del browser)',
+    (o) => expect(adminKeyOrigin(o, 'production')).toBe('https://www.comune.example'),
+  );
+
   it('http://localhost:<porta> solo fuori da production', () => {
     expect(adminKeyOrigin('http://localhost:5173', 'development')).toBe('http://localhost:5173');
     expect(() => adminKeyOrigin('http://localhost:5173', 'production')).toThrow(AdminInputError);
@@ -42,12 +47,10 @@ describe('adminKeyOrigin', () => {
     'http://www.comune.example',
     'http://localhost',
     'http://127.0.0.1:5173',
-    'https://www.comune.example/',
     'https://www.comune.example/path',
     'https://www.comune.example?x=1',
     'https://www.comune.example#f',
     'https://user@www.comune.example',
-    'https://WWW.comune.example',
     'https://www.comune.example:443',
     'null',
     '',
