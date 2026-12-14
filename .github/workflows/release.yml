@@ -510,6 +510,7 @@ jobs:
       - name: Smoke test
         env:
           COMPOSE: docker compose -f docker-compose.yml -p smoke --env-file smoke.env
+          EXPECTED_VERSION: ${{ needs.setup.outputs.version }}
         run: scripts/smoke-stack.sh
 
       - name: Stop stack

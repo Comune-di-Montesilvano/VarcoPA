@@ -48,6 +48,13 @@ describe('App', () => {
     expect(await screen.findByRole('button', { name: /accedi/i })).toBeInTheDocument();
   });
 
+  it('mostra la versione dell\'applicazione nella sidebar', async () => {
+    mockApi('/api/admin/auth/me', { username: 'mario', role: 'admin', version: 'v0.1.2' });
+    mockApi('/api/admin/dashboard', {}, { status: 503 });
+    render(<App />);
+    expect(await screen.findByText('VarcoPA v0.1.2')).toBeInTheDocument();
+  });
+
   it('un 401 durante la sessione riporta al login', async () => {
     mockApi('/api/admin/auth/me', { username: 'mario', role: 'admin' });
     mockApi('/api/admin/dashboard', { errore: 'sessione scaduta' }, { status: 401 });

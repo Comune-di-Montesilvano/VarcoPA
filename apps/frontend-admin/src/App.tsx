@@ -88,6 +88,7 @@ function Shell({ user }: { user: AdminUser }) {
           <button type="button" className="btn btn--on-dark" onClick={logout}>
             Esci
           </button>
+          {user.version && <p className="sidebar__version">VarcoPA {user.version}</p>}
         </div>
       </aside>
       <main id="main" className="main" tabIndex={-1}>

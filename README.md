@@ -124,6 +124,8 @@ podman compose -f docker-compose.yml --env-file .env pull
 podman compose -f docker-compose.yml --env-file .env up -d
 ```
 
+Versione in esercizio: `GET /public/status` → `{"status":"ok","version":"vX.Y.Z"}` (senza chiave e senza rate limit, adatto al monitoraggio), anche in fondo alla sidebar della console. Viene dal build-arg `APP_VERSION` delle immagini: con `IMAGE_TAG` non impostato (`latest`) è l'ultimo tag rilasciato.
+
 Porte sull'host: listener pubblico su `PUBLISH_ADDR:PUBLIC_PORT_HOST` (default `127.0.0.1:20001`; durante il cutover `20003`, perché la 20001 resta al vecchio container, vedi [docs/cutover-scuole.md](docs/cutover-scuole.md)); console admin su `ADMIN_PUBLISH_ADDR:ADMIN_PORT_HOST` (default `127.0.0.1:20002`, solo LAN/VPN, dietro un proxy TLS che imposta `X-Forwarded-Proto`). Il listener admin del backend non è mai pubblicato. Le migrazioni del database girano all'avvio del backend.
 
 ## Sicurezza

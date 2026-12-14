@@ -225,7 +225,7 @@ describe('middleware di accesso a /public', () => {
     });
 
     it('esenzioni esplicite: /public/healthz senza chiave e senza rate limit', async () => {
-      expect([...PUBLIC_ACCESS_EXEMPT_PATHS]).toEqual(['/public/healthz']);
+      expect([...PUBLIC_ACCESS_EXEMPT_PATHS]).toEqual(['/public/healthz', '/public/status']);
       for (let i = 0; i < 70; i++) await http().get('/public/healthz').expect(200);
       expect(recorded).toEqual([]);
     });
