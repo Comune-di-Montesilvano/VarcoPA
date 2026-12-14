@@ -17,6 +17,7 @@ const realCfg = (over: Partial<LdapCfg> = {}): LdapCfg => ({
   baseDn: 'DC=comune,DC=example',
   groupRoles: { [ADMIN_GROUP]: 'admin', [VIEWER_GROUP]: 'viewer' },
   caFile: '/run/secrets/ldap-ca.pem',
+  userDomain: null,
   ...over,
 });
 
@@ -206,6 +207,24 @@ describe('LdapService (reale, client finto)', () => {
     await expect(make(badSvc, realCfg({ bindPassword: 'errata' })).svc.authenticate('mario', 'pw')).rejects.toThrow(LdapUnavailableError);
   });
 
+  it('gruppo per nome (senza "="): confronto con il CN di memberOf, case-insensitive', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: ['CN=Admin_VarcoPA,OU=COMUNE-MS,DC=comune,DC=example'] }] });
+    const { svc } = make(fake, realCfg({ groupRoles: { ADMIN_VARCOPA: 'admin' } }));
+    expect(await svc.authenticate('mario', 'pw')).toEqual({ username: 'mario', role: 'admin' });
+  });
+
+  it('gruppo per nome: conta solo il primo RDN, non le OU (OU=ADMIN_VARCOPA non basta)', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: ['CN=Altro,OU=ADMIN_VARCOPA,DC=comune,DC=example'] }] });
+    const { svc } = make(fake, realCfg({ groupRoles: { ADMIN_VARCOPA: 'admin' } }));
+    expect(await svc.authenticate('mario', 'pw')).toBeNull();
+  });
+
+  it('gruppo per nome con virgola escapata nel CN', async () => {
+    const fake = fakeClient({ users: { [USER_DN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: ['CN=Admin\\, VarcoPA,OU=G,DC=comune,DC=example'] }] });
+    const { svc } = make(fake, realCfg({ groupRoles: { 'Admin, VarcoPA': 'admin' } }));
+    expect(await svc.authenticate('mario', 'pw')).toEqual({ username: 'mario', role: 'admin' });
+  });
+
   it('errore di connessione emesso dal client → LdapUnavailableError, il messaggio non contiene la password', async () => {
     const fake = fakeClient({});
     fake.client.bind = () => setImmediate(() => fake.ee.emit('connectError', new Error('getaddrinfo ENOTFOUND')));
@@ -213,5 +232,51 @@ describe('LdapService (reale, client finto)', () => {
     expect(err).toBeInstanceOf(LdapUnavailableError);
     expect(String((err as Error).message)).not.toContain('pw-segreta');
     expect(String((err as Error).message)).not.toContain('svc-pass');
+  });
+});
+
+describe('LdapService (bind come utente, senza account di servizio)', () => {
+  const UPN = 'mario@comune.example';
+  const userCfg = (over: Partial<LdapCfg> = {}) => realCfg({ bindDn: null, bindPassword: null, userDomain: 'comune.example', ...over });
+  const make = (fake: ReturnType<typeof fakeClient>, cfg: LdapCfg = userCfg()) =>
+    new LdapService(cfg, { createClient: () => fake.client, readFile: () => Buffer.from('CA-PEM') });
+
+  it('bind come <utente>@<dominio>, poi ricerca della propria voce → ruolo da memberOf', async () => {
+    const fake = fakeClient({ users: { [UPN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP], sAMAccountName: 'mario' }] });
+    expect(await make(fake).authenticate('Mario', 'pw')).toEqual({ username: 'mario', role: 'admin' });
+    expect(fake.calls.binds).toEqual([UPN]);
+    expect(fake.calls.searches[0]?.base).toBe('DC=comune,DC=example');
+  });
+
+  it('password errata → null, nessuna ricerca', async () => {
+    const fake = fakeClient({ users: { [UPN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }] });
+    expect(await make(fake).authenticate('mario', 'sbagliata')).toBeNull();
+    expect(fake.calls.searches).toEqual([]);
+  });
+
+  it('username con caratteri non ammessi (@, \\, virgola, =, spazi interni, filtro) → null senza connessione', async () => {
+    for (const u of ['mario@altro.dominio', 'DOMINIO\\mario', 'a,b', 'cn=x', 'mario rossi', 'a*)(uid=*']) {
+      const fake = fakeClient({ users: { [UPN]: 'pw' } });
+      const created = vi.fn(() => fake.client);
+      const svc = new LdapService(userCfg(), { createClient: created, readFile: () => Buffer.from('') });
+      expect(await svc.authenticate(u, 'pw')).toBeNull();
+      expect(created).not.toHaveBeenCalled();
+    }
+  });
+
+  it('utente senza gruppo mappato → null', async () => {
+    const fake = fakeClient({ users: { [UPN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: ['CN=Altro,DC=x'] }] });
+    expect(await make(fake).authenticate('mario', 'pw')).toBeNull();
+  });
+
+  it('voce non trovata o ambigua dopo il bind → null', async () => {
+    expect(await make(fakeClient({ users: { [UPN]: 'pw' }, entries: [] })).authenticate('mario', 'pw')).toBeNull();
+    const amb = fakeClient({ users: { [UPN]: 'pw' }, entries: [{ dn: USER_DN, memberOf: [ADMIN_GROUP] }], sizeExceeded: true });
+    expect(await make(amb).authenticate('mario', 'pw')).toBeNull();
+  });
+
+  it('LDAP irraggiungibile → LdapUnavailableError', async () => {
+    const down = fakeClient({ bindError: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+    await expect(make(down).authenticate('mario', 'pw')).rejects.toThrow(LdapUnavailableError);
   });
 });

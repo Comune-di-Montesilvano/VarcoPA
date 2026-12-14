@@ -22,7 +22,7 @@ Da fare una volta, sul server di produzione (Podman rootless, stack Portainer da
 
   All'avvio il backend scrive nel log la configurazione effettiva (`proxy fidati (TRUSTED_PROXY_CIDRS): …`); in production con lista vuota scrive due avvisi `*** ATTENZIONE …` (listener pubblico e admin). Verifica: `podman logs <container backend> 2>&1 | grep -i 'proxy fidati\|ATTENZIONE'` mostra la lista attesa e nessun avviso.
 - [ ] **Default route dei container su due reti**: `backend` (rete dati `internal` + `varcopa-net`) e `worker` (rete dati + `varcopa-worker`) devono uscire dalla rete esterna (netavark). Verifica: `podman exec <container> ip route` mostra `default via` il gateway della rete esterna, non della rete dati; in pratica il primo import MIUR riesce (worker) e il login LDAP riesce (backend).
-- [ ] Volume della CA LDAP preparato (`.env.example`, `LDAP_CA_FILE`) e login admin LDAP riuscito con un utente di un gruppo `admin`.
+- [ ] Volume della CA LDAP preparato (`ca.pem` in `varcopa-ldap-ca`, istruzioni in `.env.example`) e login admin LDAP riuscito con un utente del gruppo `LDAP_ADMIN_GROUP`.
 
 ### Porta durante il cutover
 

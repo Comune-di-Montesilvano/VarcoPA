@@ -502,6 +502,8 @@ jobs:
             echo "LDAP_BIND_DN=cn=smoke,dc=smoke,dc=invalid"
             echo "LDAP_BIND_PASSWORD=$(openssl rand -hex 16)"
             echo "LDAP_BASE_DN=dc=smoke,dc=invalid"
+            # Volume della CA vuoto nello smoke: CA di sistema.
+            echo "LDAP_CA_FILE="
           } > smoke.env
           docker compose -f docker-compose.yml -p smoke --env-file smoke.env up -d --wait --wait-timeout 300
 

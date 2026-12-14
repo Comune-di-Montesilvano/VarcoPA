@@ -143,6 +143,42 @@ describe('loadBootstrapConfig', () => {
     });
   });
   it('LDAP_GROUP_ROLES malformato -> errore', () => bad({ LDAP_GROUP_ROLES: 'CN=x,DC=y=superuser' }, /LDAP_GROUP_ROLES/));
+
+  describe('LDAP senza account di servizio (bind come utente)', () => {
+    const userBind = { LDAP_BIND_DN: '', LDAP_BIND_PASSWORD: '', LDAP_BASE_DN: 'DC=intranet,DC=comune,DC=example' };
+
+    it('con account di servizio: userDomain null', () => {
+      const c = load();
+      expect(c.ldap.bindDn).toBe('CN=svc,DC=local');
+      expect(c.ldap.userDomain).toBeNull();
+    });
+    it('LDAP_BIND_DN vuoto -> bindDn null, dominio UPN ricavato dai DC del base DN', () => {
+      const c = load(userBind);
+      expect(c.ldap.bindDn).toBeNull();
+      expect(c.ldap.bindPassword).toBeNull();
+      expect(c.ldap.userDomain).toBe('intranet.comune.example');
+    });
+    it('LDAP_USER_DOMAIN esplicito prevale sul base DN (minuscolo)', () =>
+      expect(load({ ...userBind, LDAP_USER_DOMAIN: 'Comune.Example' }).ldap.userDomain).toBe('comune.example'));
+    it('LDAP_USER_DOMAIN non valido -> errore', () => bad({ ...userBind, LDAP_USER_DOMAIN: 'a@b' }, /LDAP_USER_DOMAIN/));
+    it('base DN senza DC e senza LDAP_USER_DOMAIN -> errore', () => bad({ ...userBind, LDAP_BASE_DN: 'O=Comune' }, /LDAP_USER_DOMAIN/));
+    it('LDAP_BIND_DN senza password -> errore', () => bad({ LDAP_BIND_PASSWORD: '' }, /LDAP_BIND_PASSWORD/));
+    it('LDAP_BIND_PASSWORD senza LDAP_BIND_DN -> errore', () => bad({ LDAP_BIND_DN: '' }, /LDAP_BIND_DN/));
+    it('LDAP_BASE_DN resta obbligatorio', () => bad({ ...userBind, LDAP_BASE_DN: '' }, /LDAP_BASE_DN/));
+  });
+
+  describe('gruppi LDAP per nome', () => {
+    it('LDAP_ADMIN_GROUP e LDAP_VIEWER_GROUP si aggiungono a LDAP_GROUP_ROLES', () => {
+      const c = load({ LDAP_GROUP_ROLES: '', LDAP_ADMIN_GROUP: ' ADMIN_VARCOPA ', LDAP_VIEWER_GROUP: 'VIEWER_VARCOPA' });
+      expect(c.ldap.groupRoles).toEqual({ ADMIN_VARCOPA: 'admin', VIEWER_VARCOPA: 'viewer' });
+    });
+    it('LDAP_ADMIN_GROUP accetta anche un DN completo', () => {
+      const c = load({ LDAP_GROUP_ROLES: '', LDAP_ADMIN_GROUP: 'CN=Admin,OU=G,DC=local' });
+      expect(c.ldap.groupRoles).toEqual({ 'CN=Admin,OU=G,DC=local': 'admin' });
+    });
+    it('stesso gruppo admin e viewer -> errore', () =>
+      bad({ LDAP_GROUP_ROLES: '', LDAP_ADMIN_GROUP: 'G', LDAP_VIEWER_GROUP: 'g' }, /LDAP_VIEWER_GROUP/));
+  });
   it('ADMIN_ORIGIN con path -> errore', () => bad({ ADMIN_ORIGIN: 'https://admin.intranet/panel' }, /ADMIN_ORIGIN/));
   it('variabile obbligatoria mancante -> errore', () => bad({ DATABASE_URL: undefined }, /DATABASE_URL/));
   it('NODE_ENV mancante -> errore (nessun default)', () => bad({ NODE_ENV: undefined }, /NODE_ENV/));

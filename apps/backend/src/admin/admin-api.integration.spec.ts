@@ -33,7 +33,7 @@ const cfg = {
   sessionKey: Buffer.alloc(48, 3),
   trustedProxyCidrs: ['127.0.0.0/8', '::1/128'],
   egressInternalAllow: ['192.168.50.0/24'],
-  ldap: { url: 'mock', mock: true, bindDn: '', bindPassword: '', baseDn: '', groupRoles: {}, caFile: null },
+  ldap: { url: 'mock', mock: true, bindDn: '', bindPassword: '', baseDn: '', groupRoles: {}, caFile: null, userDomain: null },
 } as unknown as BootstrapConfig;
 
 const valid = { url: 'https://dati.example.it/scuole.json', cron: '0 4 * * *', enabled: false, minRatio: 0.8 };
