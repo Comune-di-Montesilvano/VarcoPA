@@ -504,6 +504,8 @@ jobs:
             echo "LDAP_BASE_DN=dc=smoke,dc=invalid"
             # Volume della CA vuoto nello smoke: CA di sistema.
             echo "LDAP_CA_FILE="
+            # Console in https autofirmato: provata qui, il proxy TLS esterno dall'e2e.
+            echo "ADMIN_TLS_SELF_SIGNED_HOSTS=127.0.0.1"
           } > smoke.env
           docker compose -f docker-compose.yml -p smoke --env-file smoke.env up -d --wait --wait-timeout 300
 
@@ -511,6 +513,7 @@ jobs:
         env:
           COMPOSE: docker compose -f docker-compose.yml -p smoke --env-file smoke.env
           EXPECTED_VERSION: ${{ needs.setup.outputs.version }}
+          ADMIN_TLS: "1"
         run: scripts/smoke-stack.sh
 
       - name: Stop stack
