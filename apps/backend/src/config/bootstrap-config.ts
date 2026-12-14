@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { KID_PATTERN } from '../crypto/key-id.js';
 import { cidrBlockList, parseCidr } from '../http/client-ip.js';
 
@@ -199,7 +200,24 @@ function ldapBind(env: NodeJS.ProcessEnv, baseDn: string): { bindDn: string | nu
   return { bindDn: null, bindPassword: null, userDomain };
 }
 
-export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
+/** CA dell'LDAP nel volume ldap_ca del compose di produzione. */
+export const DEFAULT_LDAP_CA_FILE = '/run/varcopa/ldap-ca/ca.pem';
+
+/**
+ * LDAP_CA_FILE impostata: quel file (se manca, l'avvio fallisce). Non
+ * impostata: ca.pem del volume se presente, altrimenti CA di sistema. Il
+ * certificato del server LDAP e' verificato in ogni caso.
+ */
+function ldapCaFile(env: NodeJS.ProcessEnv, fileExists: (path: string) => boolean): string | null {
+  const explicit = env['LDAP_CA_FILE']?.trim();
+  if (explicit) return explicit;
+  return fileExists(DEFAULT_LDAP_CA_FILE) ? DEFAULT_LDAP_CA_FILE : null;
+}
+
+export function loadBootstrapConfig(
+  env: NodeJS.ProcessEnv,
+  deps: { fileExists?: (path: string) => boolean } = {},
+): BootstrapConfig {
   const nodeEnv = env['NODE_ENV']?.trim();
   if (!nodeEnv) fail('Variabile d\'ambiente obbligatoria mancante: NODE_ENV (development|test|production)');
   if (nodeEnv !== 'development' && nodeEnv !== 'test' && nodeEnv !== 'production') {
@@ -267,7 +285,7 @@ export function loadBootstrapConfig(env: NodeJS.ProcessEnv): BootstrapConfig {
       mock,
       ...ldapAccess,
       groupRoles: parseGroupRoles(env),
-      caFile: env['LDAP_CA_FILE']?.trim() || null,
+      caFile: ldapCaFile(env, deps.fileExists ?? existsSync),
     },
   };
 }

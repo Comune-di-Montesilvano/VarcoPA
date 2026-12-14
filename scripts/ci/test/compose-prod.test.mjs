@@ -101,9 +101,9 @@ test('prod compose: segreti solo da .env, mai con un default', () => {
   assert.match(env.TRUSTED_PROXY_CIDRS, /^\$\{TRUSTED_PROXY_CIDRS(:-)?\}$/);
 });
 
-test('prod compose: LDAP_CA_FILE punta al volume ldap_ca, vuota solo se esplicitamente impostata', () => {
+test('prod compose: LDAP_CA_FILE facoltativa (default nel backend: ca.pem del volume ldap_ca se presente)', () => {
   const env = prod.services.backend.environment;
-  assert.equal(env.LDAP_CA_FILE, '${LDAP_CA_FILE-/run/varcopa/ldap-ca/ca.pem}');
+  assert.equal(env.LDAP_CA_FILE, '${LDAP_CA_FILE:-}');
   assert.ok(prod.services.backend.volumes.some((v) => String(v.source ?? v).startsWith('ldap_ca') || v.target === '/run/varcopa/ldap-ca'));
   for (const name of ['LDAP_ADMIN_GROUP', 'LDAP_VIEWER_GROUP', 'LDAP_USER_DOMAIN']) {
     assert.equal(env[name], `\${${name}:-}`, name);

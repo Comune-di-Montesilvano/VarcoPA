@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { BootstrapConfigError, loadBootstrapConfig } from './bootstrap-config.js';
+import { BootstrapConfigError, DEFAULT_LDAP_CA_FILE, loadBootstrapConfig } from './bootstrap-config.js';
 
 // Byte diversi tra loro: in production una chiave di un solo byte ripetuto e' rifiutata.
 const b64 = (n: number, seed = 7): string => Buffer.from(Array.from({ length: n }, (_, i) => (seed + i * 13) & 0xff)).toString('base64');
@@ -165,6 +165,15 @@ describe('loadBootstrapConfig', () => {
     it('LDAP_BIND_DN senza password -> errore', () => bad({ LDAP_BIND_PASSWORD: '' }, /LDAP_BIND_PASSWORD/));
     it('LDAP_BIND_PASSWORD senza LDAP_BIND_DN -> errore', () => bad({ LDAP_BIND_DN: '' }, /LDAP_BIND_DN/));
     it('LDAP_BASE_DN resta obbligatorio', () => bad({ ...userBind, LDAP_BASE_DN: '' }, /LDAP_BASE_DN/));
+  });
+
+  describe('CA LDAP', () => {
+    const withCa = (exists: boolean, over: NodeJS.ProcessEnv = {}) =>
+      loadBootstrapConfig({ ...validEnv, ...over }, { fileExists: (p) => exists && p === DEFAULT_LDAP_CA_FILE });
+    it('non impostata e ca.pem nel volume -> usa il volume', () => expect(withCa(true).ldap.caFile).toBe('/run/varcopa/ldap-ca/ca.pem'));
+    it('non impostata e volume vuoto -> CA di sistema (null), nessun errore', () => expect(withCa(false).ldap.caFile).toBeNull());
+    it('impostata -> usata cosi\' com\'e\' (se manca, errore all\'avvio del servizio LDAP)', () =>
+      expect(withCa(false, { LDAP_CA_FILE: '/etc/ssl/certs/ca-certificates.crt' }).ldap.caFile).toBe('/etc/ssl/certs/ca-certificates.crt'));
   });
 
   describe('gruppi LDAP per nome', () => {
