@@ -10,6 +10,8 @@ import { AppSetting } from '../../settings/app-setting.entity.js';
 import { AppSettingsService } from '../../settings/app-settings.service.js';
 import { EgressError } from '../egress/safe-fetch.js';
 import { DatasetVersionsService } from '../dataset-versions.service.js';
+import { fakeSparql } from '../../common/testing/fake-sparql.js';
+import { SCUOLE_SEED_JSON_URL, SCUOLE_SPARQL_CRON, SCUOLE_SPARQL_URL } from '../../database/migrations/1800000000005-ScuoleSparqlSource.js';
 import { ScuoleImportService, isRetryable } from './scuole-import.service.js';
 
 type Fixture = { '@graph': unknown[] };
@@ -81,13 +83,90 @@ describe('ScuoleImportService', () => {
     ]);
   });
 
-  it('la migrazione semina la sorgente scuole (MIUR, ogni giorno alle 3, soglia 0.9)', async () => {
+  it('le migrazioni seminano la sorgente scuole (endpoint SPARQL MIUR, ogni lunedi alle 3, soglia 0.9)', async () => {
     await ds.query(`delete from dataset_sources`);
-    await ds.query(`delete from migrations where name like 'SeedScuoleSource%'`);
+    await ds.query(`delete from migrations where name like 'SeedScuoleSource%' or name like 'ScuoleSparqlSource%'`);
     await ds.runMigrations();
     const [src] = await ds.query(`select url, cron, enabled, min_ratio::float as min_ratio from dataset_sources where dataset = 'scuole'`);
-    expect(src.url).toMatch(/^https:\/\/dati\.istruzione\.it\/opendata\/.+\.json$/);
-    expect(src).toMatchObject({ cron: '0 3 * * *', enabled: true, min_ratio: 0.9 });
+    expect(src).toMatchObject({ url: SCUOLE_SPARQL_URL, cron: SCUOLE_SPARQL_CRON, enabled: true, min_ratio: 0.9 });
+  });
+
+  it('la migrazione SPARQL non tocca un cron scelto dall\'admin', async () => {
+    await ds.query(`update dataset_sources set url = $1, cron = '30 4 * * *' where dataset = 'scuole'`, [SCUOLE_SEED_JSON_URL]);
+    await ds.query(`delete from migrations where name like 'ScuoleSparqlSource%'`);
+    await ds.runMigrations();
+    const [src] = await ds.query(`select url, cron from dataset_sources where dataset = 'scuole'`);
+    expect(src).toEqual({ url: SCUOLE_SPARQL_URL, cron: '30 4 * * *' });
+  });
+
+  it('la migrazione SPARQL non tocca un URL scelto dall\'admin', async () => {
+    const custom = 'https://dati.istruzione.it/opendata/altro.json';
+    await ds.query(`update dataset_sources set url = $1 where dataset = 'scuole'`, [custom]);
+    await ds.query(`delete from migrations where name like 'ScuoleSparqlSource%'`);
+    await ds.runMigrations();
+    const [src] = await ds.query(`select url from dataset_sources where dataset = 'scuole'`);
+    expect(src.url).toBe(custom);
+  });
+
+  it('la migrazione SPARQL si annulla: torna l\'URL JSON seminato', async () => {
+    await ds.query(`update dataset_sources set url = $1, cron = $2 where dataset = 'scuole'`, [SCUOLE_SPARQL_URL, SCUOLE_SPARQL_CRON]);
+    await ds.undoLastMigration();
+    try {
+      const [src] = await ds.query(`select url, cron from dataset_sources where dataset = 'scuole'`);
+      expect(src).toEqual({ url: SCUOLE_SEED_JSON_URL, cron: '0 3 * * *' });
+    } finally {
+      await ds.runMigrations();
+    }
+  });
+
+  describe('sorgente SPARQL', () => {
+    const graph = () => ({ name: 'SCUANAGRAFESTAT202627.0', anno: '202627', records: fixture['@graph'] as Record<string, unknown>[] });
+    beforeEach(async () => {
+      await ds.query(`update dataset_sources set url = $1 where dataset = 'scuole'`, [SCUOLE_SPARQL_URL]);
+    });
+
+    it('stesso risultato dell\'import da file JSON', async () => {
+      await ds.query(`update dataset_sources set url = 'https://dati.istruzione.it/opendata/example.json' where dataset = 'scuole'`);
+      const fromJson = await svc.run('manual', serve(fixture));
+      expect(fromJson.status).toBe('succeeded');
+      await ds.query(`update dataset_sources set url = $1 where dataset = 'scuole'`, [SCUOLE_SPARQL_URL]);
+      const ep = fakeSparql([graph()]);
+      const fromSparql = await svc.run('manual', ep.fetch);
+      // stesso contenuto normalizzato → stessa impronta → nessuna nuova versione
+      expect(fromSparql).toMatchObject({ status: 'unchanged', rows: FIXTURE_VALID, versionId: fromJson.versionId });
+      expect(ep.queries.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('primo import attiva la versione con l\'endpoint come source_url', async () => {
+      const o = await svc.run('cron', fakeSparql([graph()]).fetch);
+      expect(o).toMatchObject({ status: 'succeeded', rows: FIXTURE_VALID });
+      expect(await countRows(o.versionId)).toBe(FIXTURE_VALID);
+      const [v] = await ds.query('select source_url from dataset_versions where id = $1', [o.versionId]);
+      expect(v.source_url).toBe(SCUOLE_SPARQL_URL);
+    });
+
+    it('risultato incompleto → failed format non ritentabile, attiva invariata', async () => {
+      const a = await svc.run('manual', fakeSparql([graph()]).fetch);
+      const b = await svc.run('manual', fakeSparql([graph()], { countOverride: () => 999 }).fetch);
+      expect(b).toMatchObject({ status: 'failed', errorKind: 'format' });
+      expect(b.error).toMatch(/incompleto/);
+      expect(isRetryable(b)).toBe(false);
+      expect(await versions.activeVersionId('scuole')).toBe(a.versionId);
+    });
+
+    it('errore di rete su una pagina → failed download ritentabile', async () => {
+      const ep = fakeSparql([graph()]);
+      const fetch = (url: string) =>
+        url.includes('OFFSET') ? Promise.reject(new EgressError('timeout', 'timeout dopo 60000 ms')) : ep.fetch(url);
+      const o = await svc.run('manual', fetch);
+      expect(o).toMatchObject({ status: 'failed', errorKind: 'download', errorReason: 'timeout' });
+      expect(isRetryable(o)).toBe(true);
+    });
+
+    it('endpoint senza grafi → failed empty', async () => {
+      const o = await svc.run('manual', fakeSparql([]).fetch);
+      expect(o).toMatchObject({ status: 'failed', errorKind: 'empty' });
+    });
   });
 
   it('primo import attiva la versione', async () => {

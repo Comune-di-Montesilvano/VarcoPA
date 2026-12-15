@@ -48,6 +48,8 @@ export interface SafeFetchOptions {
   maxBytes: number;
   /** CIDR interni ammessi (bootstrap `EGRESS_INTERNAL_ALLOW`): prevalgono sulla denylist. */
   internalAllow: string[];
+  /** Header Accept; default: qualunque tipo. */
+  accept?: string;
   /**
    * Risoluzione DNS; default `dns.promises.lookup(host, { all: true })`.
    * Iniettabile per i test: gli indirizzi ritornati sono comunque validati.
@@ -244,7 +246,7 @@ export function safeFetch(url: string, opts: SafeFetchOptions): Promise<Buffer> 
           host: hostname,
           port: parsed.port === '' ? 443 : Number(parsed.port),
           path: `${parsed.pathname}${parsed.search}`,
-          headers: { accept: '*/*', 'user-agent': 'VarcoPA' },
+          headers: { accept: opts.accept ?? '*/*', 'user-agent': 'VarcoPA' },
           // Nessun pool: una connessione riusata potrebbe puntare a un IP diverso.
           agent: false,
           lookup: pinnedLookup(pinned),

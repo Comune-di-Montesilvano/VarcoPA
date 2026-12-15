@@ -42,9 +42,9 @@ function SourceForm({ source, onSaved }: { source: SourceView; onSaved: (s: Sour
     <form className="panel form" onSubmit={submit} aria-labelledby={`${id}-t`}>
       <h2 id={`${id}-t`}>{DATASET_LABELS[source.dataset] ?? source.dataset}</h2>
       <div className="field">
-        <label htmlFor={`${id}-url`}>URL del file MIUR</label>
+        <label htmlFor={`${id}-url`}>URL della fonte MIUR</label>
         <input id={`${id}-url`} type="url" value={url} onChange={(e) => setUrl(e.target.value)} readOnly={!canWrite} required aria-describedby={`${id}-url-h`} />
-        <p id={`${id}-url-h`} className="hint">Solo https verso host pubblici; i redirect non sono seguiti.</p>
+        <p id={`${id}-url-h`} className="hint">Endpoint SPARQL MIUR (es. …/SCUANAGRAFESTAT/query, anno scolastico più recente) oppure file .json. Solo https verso host pubblici; i redirect non sono seguiti.</p>
       </div>
       <div className="field field--short">
         <label htmlFor={`${id}-cron`}>Pianificazione (cron)</label>

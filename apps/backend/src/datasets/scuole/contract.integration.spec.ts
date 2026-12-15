@@ -119,6 +119,8 @@ describe('contratto GET /public/scuole (fixture MIUR)', () => {
         new SecretBox(new Map([['k1', Buffer.alloc(32, 7)]]), 'k1'),
       );
       const importer = new ScuoleImportService(ds, new DatasetVersionsService(ds), settings, { internalAllow: [] });
+      // Il fixture e' un file JSON: la sorgente seminata e' l'endpoint SPARQL.
+      await ds.query(`update dataset_sources set url = 'https://dati.istruzione.it/opendata/example.json' where dataset = 'scuole'`);
       const fixtureBody = readFileSync(new URL('../../common/testing/fixtures/miur-scuole.sample.json', import.meta.url));
       expect((await importer.run('manual', () => Promise.resolve(fixtureBody))).status).toBe('succeeded');
     });

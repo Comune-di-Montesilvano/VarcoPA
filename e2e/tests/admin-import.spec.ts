@@ -32,7 +32,7 @@ test('login LDAP, configura fonte, importa, dashboard attiva', async ({ page }) 
   await loginAs(page, 'e2e-admin');
 
   await goTo(page, 'Fonti');
-  await page.getByLabel('URL del file MIUR').fill(`${MIUR_MOCK}/miur-full.json`);
+  await page.getByLabel('URL della fonte MIUR').fill(`${MIUR_MOCK}/miur-full.json`);
   await page.getByRole('button', { name: 'Salva fonte' }).click();
   await expect(page.getByText('Fonte salvata')).toBeVisible();
 
@@ -106,7 +106,7 @@ test('viewer non vede azioni di modifica', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Ripristina versione precedente' })).toHaveCount(0);
 
   await goTo(page, 'Fonti');
-  await expect(page.getByLabel('URL del file MIUR')).toHaveAttribute('readonly', '');
+  await expect(page.getByLabel('URL della fonte MIUR')).toHaveAttribute('readonly', '');
   await expect(page.getByRole('button', { name: 'Salva fonte' })).toHaveCount(0);
 
   await goTo(page, 'Chiavi pubbliche');
