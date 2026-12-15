@@ -145,7 +145,8 @@ describe('InitialSchema', () => {
     await expect(
       ds.query(`insert into dataset_rejected_hashes (dataset, content_hash) values ('scuole', 'abc')`),
     ).rejects.toThrow(/duplicate/);
-    await ds.undoLastMigration();
+    const after = MIGRATIONS.length - 1 - MIGRATIONS.findIndex((m) => m.name === 'DatasetContentHash1800000000004');
+    for (let i = 0; i <= after; i++) await ds.undoLastMigration();
     await expect(run('unchanged')).rejects.toThrow(/check/);
     const t = await ds.query(`select 1 from information_schema.tables where table_name = 'dataset_rejected_hashes'`);
     expect(t).toHaveLength(0);

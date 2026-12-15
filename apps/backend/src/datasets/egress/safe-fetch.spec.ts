@@ -21,12 +21,14 @@ let server: Server;
 let origin: string;
 let seenHost: string | undefined;
 let seenServername: string | undefined;
+let seenAccept: string | undefined;
 // Il server di test risolve a 127.0.0.1: ammesso solo tramite internalAllow.
 const allowLocal: SafeFetchOptions = { ...base, ca: cert, internalAllow: ['127.0.0.1/32'], lookup: resolving('127.0.0.1') };
 
 beforeAll(async () => {
   server = createServer({ key, cert }, (req, res) => {
     seenHost = req.headers.host;
+    seenAccept = req.headers.accept;
     seenServername = (req.socket as unknown as { servername?: string }).servername;
     switch (req.url) {
       case '/ok':
@@ -128,6 +130,12 @@ describe('safeFetch', () => {
     expect(body.toString()).toBe('hello');
     expect(seenServername).toBe('varcopa.test');
     expect(seenHost).toBe(new URL(origin).host);
+  });
+  it('Accept di default */*, sostituibile', async () => {
+    await safeFetch(`${origin}/ok`, allowLocal);
+    expect(seenAccept).toBe('*/*');
+    await safeFetch(`${origin}/ok`, { ...allowLocal, accept: 'application/sparql-results+json' });
+    expect(seenAccept).toBe('application/sparql-results+json');
   });
   it('senza internalAllow il server locale e rifiutato', async () =>
     expect(safeFetch(`${origin}/ok`, { ...allowLocal, internalAllow: [] })).rejects.toMatchObject({ reason: 'resolved_private' }));

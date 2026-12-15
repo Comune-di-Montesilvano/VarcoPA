@@ -48,6 +48,8 @@ describe('ScuoleQueryService', () => {
     );
     versions = new DatasetVersionsService(ds);
     importer = new ScuoleImportService(ds, versions, settings, { internalAllow: [] });
+    // Il fixture e' un file JSON: la sorgente seminata e' l'endpoint SPARQL.
+    await ds.query(`update dataset_sources set url = 'https://dati.istruzione.it/opendata/example.json' where dataset = 'scuole'`);
     svc = new ScuoleQueryService(ds, versions);
   });
   afterAll(async () => {

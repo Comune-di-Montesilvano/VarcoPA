@@ -30,7 +30,7 @@ Il vecchio container occupa la porta **20001** del host e deve restare acceso (e
 
 ## 1. VarcoPA in esercizio, dati e chiave del sito
 
-- [ ] **Fonte MIUR**: in *Fonti* l'URL del dataset scuole è quello dell'anno scolastico corrente. L'URL seminato dalla migrazione è un'istantanea datata (`SCUANAGRAFESTAT20262720260901.json`): se sul portale open data MIUR ne esiste uno più recente, aggiornarlo e salvare.
+- [ ] **Fonte MIUR**: in *Fonti* l'URL del dataset scuole è l'endpoint SPARQL `https://dati.istruzione.it/opendata/SCUANAGRAFESTAT/query` (seminato dalle migrazioni): segue da solo l'anno scolastico più recente, non va aggiornato a ogni anno. Un URL che termina in `.json` è letto invece come file del catalogo open data (istantanea datata). L'import SPARQL legge circa 50 pagine da 1000 scuole e dura alcuni minuti; la pianificazione seminata è settimanale (`0 3 * * 1`, lunedì alle 3).
 - [ ] **Primo import riuscito**: in *Import* «Importa ora», esito riuscito e versione attiva; `/public/scuole` smette di rispondere `503`.
 - [ ] **Chiave del sito creata** dalla console in *Chiavi pubbliche*: **nessuna chiave è precaricata**. Origini ammesse = dominio del sito (es. `https://www.comune.montesilvano.pe.it`); «uso da server» solo se servono chiamate senza `Origin`. Copiare la chiave (`vpa1p.…`) per la redazione: si può rileggere in seguito con «Mostra chiave».
 - [ ] **Modalità di accesso = osservazione** (*Accessi non autorizzati*): resta così fino al passo 5.

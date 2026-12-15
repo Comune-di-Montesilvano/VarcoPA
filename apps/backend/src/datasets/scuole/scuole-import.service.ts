@@ -6,6 +6,7 @@ import { DatasetVersionsService, REJECTED_ERROR } from '../dataset-versions.serv
 import { EgressError, MIUR_FETCH_DEFAULTS, safeFetch, validateSourceUrl, type EgressReason } from '../egress/safe-fetch.js';
 import type { ImportTrigger } from '../import-queue.js';
 import { extractMiurRecords, MiurFormatError, normalizeMiurScuola, type ScuolaRow } from './miur-normalizer.js';
+import { fetchMiurSparqlRecords, isSparqlSource } from './miur-sparql.js';
 
 /**
  * unchanged: contenuto identico alla versione attiva (nessuna nuova versione,
@@ -38,6 +39,7 @@ export interface ScuoleImportOptions {
 }
 
 const DATASET = 'scuole';
+const SPARQL_ACCEPT = 'application/sparql-results+json';
 const LOCK_KEY = 'import:scuole';
 const BATCH = 1000;
 const MIN_KEEP_VERSIONS = 2;
@@ -94,8 +96,19 @@ export class ScuoleImportService {
     private readonly opts: ScuoleImportOptions,
   ) {}
 
+  /**
+   * `fetcher` (solo test) sostituisce il download: per una sorgente SPARQL e'
+   * chiamato una volta per query, con l'URL completo di `query=`.
+   */
   async run(trigger: ImportTrigger, fetcher?: (url: string) => Promise<Buffer>): Promise<ImportOutcome> {
-    const fetch = fetcher ?? ((url: string) => safeFetch(url, { ...MIUR_FETCH_DEFAULTS, internalAllow: this.opts.internalAllow }));
+    const fetch =
+      fetcher ??
+      ((url: string) =>
+        safeFetch(url, {
+          ...MIUR_FETCH_DEFAULTS,
+          internalAllow: this.opts.internalAllow,
+          ...(isSparqlSource(url) ? { accept: SPARQL_ACCEPT } : {}),
+        }));
     // Advisory lock di sessione: acquisito e rilasciato sulla STESSA connessione.
     const qr = this.ds.createQueryRunner();
     let broken: Error | undefined;
@@ -189,7 +202,9 @@ export class ScuoleImportService {
       if (!source.enabled) throw new ImportFailure(undefined, 'sorgente scuole disabilitata');
       validateSourceUrl(source.url, this.opts.internalAllow);
 
-      const rows = parse(await fetch(source.url));
+      const rows = isSparqlSource(source.url)
+        ? dedupe(await fetchMiurSparqlRecords(source.url, fetch))
+        : parse(await fetch(source.url));
       if (rows.length === 0) throw new ImportFailure('empty', 'nessuna riga valida nel dataset');
       const hash = contentHash(rows);
 
@@ -321,7 +336,7 @@ export function contentHash(rows: readonly ScuolaRow[]): string {
   return h.digest('hex');
 }
 
-/** JSON MIUR → righe normalizzate, deduplicate per codice_scuola (ultimo vince). */
+/** File JSON MIUR → righe normalizzate, deduplicate per codice_scuola (ultimo vince). */
 function parse(body: Buffer): ScuolaRow[] {
   let json: unknown;
   try {
@@ -330,8 +345,13 @@ function parse(body: Buffer): ScuolaRow[] {
     // Il messaggio di JSON.parse cita il body: non va propagato.
     throw new ImportFailure('format', 'JSON non valido');
   }
+  return dedupe(extractMiurRecords(json));
+}
+
+/** Record MIUR (file o SPARQL) → righe normalizzate, deduplicate per codice_scuola (ultimo vince). */
+function dedupe(records: readonly unknown[]): ScuolaRow[] {
   const byCode = new Map<string, ScuolaRow>();
-  for (const raw of extractMiurRecords(json)) {
+  for (const raw of records) {
     const row = normalizeMiurScuola(raw);
     if (row === null) continue;
     byCode.delete(row.codice_scuola);
