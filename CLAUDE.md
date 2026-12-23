@@ -24,7 +24,7 @@ docker compose run --rm --no-deps frontend-admin pnpm test
 docker compose run --rm --no-deps frontend-admin sh -c "pnpm lint && pnpm typecheck"
 docker compose up -d                                       # dev: console http://localhost:3000 (admin/admin, LDAP mock)
 bash e2e/run.sh                                            # E2E Playwright (anche in CI, job e2e)
-# test degli script (in CI nel job unit). Niente Node sull'host: in un container, immagine
+# test degli script (in CI nel job lint+typecheck). Niente Node sull'host: in un container, immagine
 # Debian (release-notes.sh richiede bash). scripts/ci/test/compose-prod.test.mjs richiede anche
 # il pacchetto `yaml` del workspace installato per Linux: in pratica lo esegue la CI.
 docker run --rm -v "$PWD:/w" -w /w node:26 node --test scripts/compare scripts/security/test scripts/ci/test/release-notes.test.mjs
@@ -54,8 +54,8 @@ docker run --rm -v "$PWD:/repo" -w /repo --entrypoint publiccode-parser publicco
 
 ## CI e rilasci
 
-- `tests.yml`: job `lint+typecheck`, `unit`, `integration`, `e2e` su ogni PR e in merge queue; il check richiesto è l'aggregatore `tests`.
-- `security.yml`: dependency review, `pnpm audit` e Trivy (sorgenti e immagini), differenziali su PR rispetto alla base.
+- `tests.yml`: sulle PR solo `lint+typecheck` (con i test degli script); `unit`, `integration` ed `e2e` solo in merge queue, sul commit già unito a `main`. Il check richiesto è l'aggregatore `tests`.
+- `security.yml`: dependency review, `pnpm audit` e Trivy sui sorgenti, differenziali su PR e in merge queue rispetto alla base; Trivy sulle immagini non sulle PR, solo in merge queue, su `main` e ogni giorno.
 - `release.yml`: su tag `vX.Y.Z` (creati solo dal maintainer) build, Trivy, firma cosign e attestazioni, smoke ed e2e sulle immagini firmate, poi tag e release GitHub con le note di `docs/releases/<tag>.md`. Rebuild giornaliero di `latest` solo con una causa reale.
 - Ogni Action pinnata per SHA completo con commento di versione; `permissions:` minimi per workflow e job; Trivy fissato (`version:`) e aggiornato da `trivy-version-check.yml`.
 - Commit in inglese, Conventional Commits. Documentazione e commenti in italiano.

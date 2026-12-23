@@ -1,7 +1,7 @@
 name: tests
 
-# Tutti i job su ogni PR verso main e in merge queue: sulla PR per l'esito prima di
-# accodarla, in coda sul commit gia' unito a main, quello che ci arriva davvero.
+# Sulle PR solo i controlli veloci (lint, type-check, test degli script): unit, integration
+# ed e2e girano solo in merge queue, sul commit gia' unito a main (come ComunicaPA).
 # Niente push su main: il commit che arriva su main e' quello gia' testato.
 # Check richiesto dal ruleset di main: `tests` (job aggregatore in fondo).
 on:
@@ -64,8 +64,28 @@ jobs:
           grep -q "mcr.microsoft.com/playwright:v${pkg}-noble@sha256:" e2e/run.sh \
             || { echo "e2e/run.sh non usa l'immagine Playwright v${pkg}" >&2; exit 1; }
 
+      # Script del confronto dal vivo con scuole.php: solo la funzione di diff, Node puro.
+      - name: Test script di confronto legacy
+        run: node --test scripts/compare
+
+      # Vincoli del compose di produzione (porte, hardening, immagini, segreti) e
+      # scripts/release-notes.sh.
+      - name: Test script di CI
+        run: node --test scripts/ci/test
+
+      # Gate di sicurezza e autofix (scripts/security, solo Node built-in).
+      - name: Test script di sicurezza
+        run: node --test scripts/security/test
+
+      # Note della softwareVersion di publiccode.yml (docs/releases/<versione>.md): release.yml
+      # le richiede per buildare il tag. Senza softwareVersion (nessun rilascio) non controlla.
+      - name: Note di rilascio
+        run: bash scripts/release-notes.sh check-publiccode
+
+  # Solo in merge queue, come service-images, integration ed e2e: sulla PR risultano saltati.
   unit:
     name: unit
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -98,30 +118,13 @@ jobs:
       - name: Test frontend-admin
         run: pnpm --filter frontend-admin run test
 
-      # Script del confronto dal vivo con scuole.php: solo la funzione di diff, Node puro.
-      - name: Test script di confronto legacy
-        run: node --test scripts/compare
-
-      # Vincoli del compose di produzione (porte, hardening, immagini, segreti) e
-      # scripts/release-notes.sh.
-      - name: Test script di CI
-        run: node --test scripts/ci/test
-
-      # Gate di sicurezza e autofix (scripts/security, solo Node built-in).
-      - name: Test script di sicurezza
-        run: node --test scripts/security/test
-
-      # Note della softwareVersion di publiccode.yml (docs/releases/<versione>.md): release.yml
-      # le richiede per buildare il tag. Senza softwareVersion (nessun rilascio) non controlla.
-      - name: Note di rilascio
-        run: bash scripts/release-notes.sh check-publiccode
-
   # Immagini dei service di integration lette da docker-compose.yml (unica fonte, digest
   # aggiornati da Dependabot): i test girano sempre sulle immagini di produzione. Un valore
   # mancante, doppio o senza digest fallisce qui: con un'immagine vuota GitHub non
   # avvierebbe il service.
   service-images:
     name: service-images
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -152,6 +155,7 @@ jobs:
   integration:
     name: integration
     needs: service-images
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -214,6 +218,7 @@ jobs:
   # varcopa-e2e, LDAP reale in ldaps://, mock MIUR in HTTPS, segreti random.
   e2e:
     name: e2e
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -242,8 +247,9 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
-  # Unico check richiesto dal ruleset di main: verde solo se tutti i job sopra sono
-  # riusciti. Un job fallito, cancellato o saltato (es. per un needs fallito) lo fa fallire:
+  # Unico check richiesto dal ruleset di main. In merge queue verde solo se tutti i job sopra
+  # sono riusciti: uno fallito, cancellato o saltato (es. per un needs fallito) lo fa fallire.
+  # Sulla PR lint+typecheck deve riuscire e gli altri risultare saltati.
   # always() evita che venga saltato, che per un required check varrebbe verde.
   tests:
     name: tests
@@ -258,10 +264,15 @@ jobs:
 
       - name: Esito dei job
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "Esiti: $RESULTS"
-          if [ "$(jq -r 'all(. == "success")' <<<"$RESULTS")" != true ]; then
-            echo "::error::Almeno un job non e' riuscito: $RESULTS"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            ok='all(to_entries[]; .value.result == (if .key == "lint-typecheck" then "success" else "skipped" end))'
+          else
+            ok='all(.[]; .result == "success")'
+          fi
+          if [ "$(jq -r "$ok" <<<"$NEEDS")" != true ]; then
+            echo "::error::Almeno un job non ha l'esito atteso"
             exit 1
           fi

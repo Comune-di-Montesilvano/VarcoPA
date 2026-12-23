@@ -8,7 +8,7 @@ Apri una [issue](https://github.com/Comune-di-Montesilvano/VarcoPA/issues) indic
 
 ## Pull request
 
-Tutte le modifiche a `main` passano da pull request, con merge solo a check verdi: il check richiesto è `tests` (lint e type-check, unit, integration, e2e), affiancato dai controlli di `security.yml`.
+Tutte le modifiche a `main` passano da pull request, con merge solo a check verdi: il check richiesto è `tests`, affiancato dai controlli di `security.yml`. Sulla PR girano i controlli veloci (lint, type-check, test degli script, dipendenze); unit, integration, e2e e scansione delle immagini girano nella merge queue, sul commit già unito a `main`: se falliscono, la PR esce dalla coda e non viene unita.
 
 Per i maintainer: il ruleset di `main` con il check `tests` richiesto e l'opzione «Allow auto-merge» vanno attivati **prima** di salvare i secret del bot (`BOT_CLIENT_ID`/`BOT_PRIVATE_KEY`): le PR di Dependabot e dell'autofix usano l'auto-merge, che senza check richiesti unirebbe subito PR non testate.
 
