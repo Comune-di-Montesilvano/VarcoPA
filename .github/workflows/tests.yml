@@ -107,20 +107,6 @@ jobs:
       - name: Test script di CI
         run: node --test scripts/ci/test
 
-      # I service postgres/redis del job integration devono usare le stesse immagini (con
-      # digest) di docker-compose.yml, aggiornato da Dependabot: qui si vede la deriva.
-      - name: Immagini dei service allineate a docker-compose.yml
-        run: |
-          for img in postgres redis; do
-            re="s/^[[:space:]]*image:[[:space:]]*[\"']?(${img}:[^\"'[:space:]]+)[\"']?[[:space:]]*$/\\1/p"
-            compose=$(sed -nE "$re" docker-compose.yml | sort -u)
-            ci=$(sed -nE "$re" .github/workflows/tests.yml | sort -u)
-            if [ -z "$compose" ] || [ "$compose" != "$ci" ]; then
-              echo "::error file=.github/workflows/tests.yml::immagine $img del service ('$ci') diversa da docker-compose.yml ('$compose')"
-              exit 1
-            fi
-          done
-
       # Gate di sicurezza e autofix (scripts/security, solo Node built-in).
       - name: Test script di sicurezza
         run: node --test scripts/security/test
@@ -130,15 +116,49 @@ jobs:
       - name: Note di rilascio
         run: bash scripts/release-notes.sh check-publiccode
 
+  # Immagini dei service di integration lette da docker-compose.yml (unica fonte, digest
+  # aggiornati da Dependabot): i test girano sempre sulle immagini di produzione. Un valore
+  # mancante, doppio o senza digest fallisce qui: con un'immagine vuota GitHub non
+  # avvierebbe il service.
+  service-images:
+    name: service-images
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      postgres: ${{ steps.images.outputs.postgres }}
+      redis: ${{ steps.images.outputs.redis }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Immagini da docker-compose.yml
+        id: images
+        run: |
+          for img in postgres redis; do
+            ref=$(sed -nE "s/^[[:space:]]*image:[[:space:]]*[\"']?(${img}:[^\"'[:space:]]+)[\"']?[[:space:]]*$/\1/p" docker-compose.yml | sort -u)
+            if [[ ! "$ref" =~ ^${img}:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error file=docker-compose.yml::immagine $img assente, non univoca o senza digest: '$ref'"
+              exit 1
+            fi
+            echo "$img=$ref" | tee -a "$GITHUB_OUTPUT"
+          done
+
   integration:
     name: integration
+    needs: service-images
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    # Stesse immagini e digest di docker-compose.yml.
+    # Stesse immagini e digest di docker-compose.yml (job service-images).
     services:
       postgres:
-        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        image: ${{ needs.service-images.outputs.postgres }}
         env:
           POSTGRES_USER: varcopa
           POSTGRES_PASSWORD: varcopa
@@ -151,7 +171,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+        image: ${{ needs.service-images.outputs.redis }}
         ports:
           - 6379:6379
         options: >-
@@ -227,7 +247,7 @@ jobs:
   # always() evita che venga saltato, che per un required check varrebbe verde.
   tests:
     name: tests
-    needs: [lint-typecheck, unit, integration, e2e]
+    needs: [lint-typecheck, unit, service-images, integration, e2e]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
