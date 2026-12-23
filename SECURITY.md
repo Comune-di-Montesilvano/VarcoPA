@@ -19,4 +19,4 @@ Solo l'ultima versione taggata (`vX.Y.Z`) riceve fix di sicurezza. Nessun suppor
 - Conferma di ricezione entro qualche giorno lavorativo.
 - Nessun bug bounty: il progetto è software libero per la PA, non un prodotto commerciale.
 - Le immagini pubblicate (`ghcr.io/comune-di-montesilvano/varcopa-backend`, `varcopa-frontend-admin`) sono firmate (cosign keyless) e hanno provenance SLSA e SBOM attestati: `scripts/verify-images.sh <tag>` li verifica prima del deploy.
-- Le vulnerabilità nelle dipendenze sono già monitorate automaticamente (Dependabot security updates, `pnpm audit` e Trivy su sorgenti e immagini a ogni PR e ogni giorno, autofix delle correzioni disponibili; risultati nella tab [Security](https://github.com/Comune-di-Montesilvano/VarcoPA/security)).
+- Le vulnerabilità nelle dipendenze sono già monitorate automaticamente (Dependabot security updates, `pnpm audit` e Trivy sui sorgenti a ogni PR, sulle immagini prima di ogni merge, su entrambi ogni giorno, autofix delle correzioni disponibili; risultati nella tab [Security](https://github.com/Comune-di-Montesilvano/VarcoPA/security)).

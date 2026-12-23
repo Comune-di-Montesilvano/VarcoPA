@@ -106,7 +106,7 @@ docker compose run --rm --no-deps frontend-admin sh -c "pnpm lint && pnpm typech
 
 **Convenzione test.** Gli spec che richiedono Postgres/Redis si chiamano `*.integration.spec.ts` e girano con `test:integration` (nel job CI `integration`, con `TEST_DATABASE_URL` obbligatoria: senza, falliscono subito con un messaggio chiaro). Tutti gli altri `*.spec.ts` sono unitari, non toccano servizi esterni e girano con `test:unit` (job CI `unit`). Un spec DB con nome sbagliato fallirebbe nel job unit: non rinominarlo per farlo passare.
 
-**E2E**: `bash e2e/run.sh` (Playwright sullo stack di produzione di prova, dettagli in [e2e/README.md](e2e/README.md)); in CI gira a ogni PR.
+**E2E**: `bash e2e/run.sh` (Playwright sullo stack di produzione di prova, dettagli in [e2e/README.md](e2e/README.md)); in CI gira nella merge queue, prima di ogni merge.
 
 **CI** (`.github/workflows/`): `tests.yml` (lint e type-check, unit, integration, e2e; il check richiesto è il job aggregatore `tests`), `security.yml` (dependency review, pnpm audit, Trivy su sorgenti e immagini), `release.yml` (immagini firmate, smoke ed e2e prima della pubblicazione), più autofix di sicurezza, Scorecard, validazione di `publiccode.yml` e pulizia di GHCR. Regole e comandi per chi sviluppa in [CLAUDE.md](CLAUDE.md) e [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -138,7 +138,7 @@ Porte sull'host: listener pubblico su `PUBLISH_ADDR:PUBLIC_PORT_HOST` (default `
 - **Admin** via LDAP: `ldaps://` con certificato sempre verificato; `ldap://` in chiaro ammesso solo per AD senza LDAPS, con avviso all'avvio; ruoli `admin`/`viewer` da gruppi AD, sessione con cookie `HttpOnly; Secure; SameSite=Strict`, rate limit sul login, audit di ogni azione senza segreti.
 - **Accessi non autorizzati** registrati su ogni superficie (401, 403, 400, 404, 405, 429, login falliti), con IP troncato (IPv4 /24, IPv6 /48) e retention 90 giorni.
 - **Container** non-root, filesystem in sola lettura, `no-new-privileges`, nessuna capability, immagini pinnate per digest.
-- **Supply chain**: Action pinnate per SHA, Dependabot con cooldown, Trivy e `pnpm audit` a ogni PR, immagini firmate con SBOM e provenance.
+- **Supply chain**: Action pinnate per SHA, Dependabot con cooldown, Trivy e `pnpm audit` a ogni PR (immagini in merge queue), immagini firmate con SBOM e provenance.
 
 Vulnerabilità: **non aprire una issue pubblica**, vedi [SECURITY.md](SECURITY.md).
 
