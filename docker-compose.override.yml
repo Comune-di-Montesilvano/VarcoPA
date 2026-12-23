@@ -1,7 +1,7 @@
 # SVILUPPO: attivato da COMPOSE_FILE=docker-compose.yml;docker-compose.override.yml
 # in .env. Bind mount per hot-reload, build da Dockerfile.dev, porte DB esposte.
 # Si fonde con docker-compose.yml (produzione): qui si annulla cio' che in
-# sviluppo non funziona (filesystem read-only: nest --watch e Vite scrivono
+# sviluppo non funziona (filesystem read-only: tsc --watch e Vite scrivono
 # nell'albero dell'app) e si sostituiscono porte e healthcheck di produzione
 # (`!override` richiede Docker Compose >= 2.24.4).
 

@@ -9,7 +9,7 @@ import { LEGACY_ROUTE_PATHS } from './surface.decorator.js';
 export type { RejectHook } from './error.filter.js';
 
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
+  // oxlint-disable-next-line typescript/no-namespace
   namespace Express {
     interface Request {
       /** IP del client risolto da applyHardening (spec §5.4.5); mai memorizzarlo non troncato. */

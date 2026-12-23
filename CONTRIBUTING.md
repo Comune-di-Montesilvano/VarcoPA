@@ -24,7 +24,7 @@ Prima di aprire una PR:
 
 ## Stile del codice
 
-- TypeScript in strict mode (`tsconfig.base.json`), ESLint senza warning.
+- TypeScript in strict mode (`tsconfig.base.json`), oxlint senza warning.
 - Commenti, documentazione e messaggi utente in italiano; commit in formato [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `ci:`…).
 - Nessun segreto o dato personale reale nel codice, nei test, nei log o nei commit.
 

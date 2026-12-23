@@ -98,7 +98,7 @@ function underSegment(path: string, prefix: string): boolean {
  * il controllo sul path e' solo un vincolo aggiuntivo: public sotto public/
  * (salvo @LegacyRoute(), limitato all'allowlist esatta), private sotto private/.
  */
-// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+// oxlint-disable-next-line typescript/no-unsafe-function-type
 export function assertSurfaceDeclarations(controllers: Function[], role: SurfaceAppRole): void {
   const allowed = allowedSurfaces(role);
   for (const ctl of controllers) {
@@ -177,7 +177,7 @@ function assertAnonymousScope(ctl: ControllerClass, surface: string): void {
  * Il prefisso globale non va verificato: createSurfaceApp non lo imposta e
  * nessun altro accede all'app prima di init().
  */
-// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+// oxlint-disable-next-line typescript/no-unsafe-function-type
 export function assertNoModulePaths(hosts: { controller: Function; module: Function }[]): void {
   for (const { controller, module } of hosts) {
     const keys: unknown[] = Reflect.getMetadataKeys(module);

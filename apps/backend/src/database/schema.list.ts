@@ -7,10 +7,10 @@ import { DatasetContentHash1800000000004 } from './migrations/1800000000004-Data
 import { ScuoleSparqlSource1800000000005 } from './migrations/1800000000005-ScuoleSparqlSource.js';
 
 // Fonte unica di entity e migration (runtime, CLI TypeORM, test).
-// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+// oxlint-disable-next-line typescript/no-unsafe-function-type
 export const ENTITIES: Function[] = [AppSetting];
 
-// eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+// oxlint-disable-next-line typescript/no-unsafe-function-type
 export const MIGRATIONS: Function[] = [
   InitialSchema1800000000000,
   SeedScuoleSource1800000000001,

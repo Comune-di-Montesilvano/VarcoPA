@@ -26,7 +26,7 @@ COPY tsconfig.base.json ./
 COPY apps/backend apps/backend
 
 WORKDIR /app/apps/backend
-RUN node_modules/.bin/nest build
+RUN node_modules/.bin/tsc -p tsconfig.build.json
 
 # Albero deploy con sole dipendenze di produzione.
 WORKDIR /app

@@ -9,6 +9,7 @@ Istruzioni per chi sviluppa su VarcoPA (persone e agenti). Disegno: `docs/superp
 - `e2e/`: Playwright sullo stack di produzione di prova (`e2e/run.sh`).
 - `scripts/`: confronto con il legacy (`compare/`), vincoli del compose (`ci/`), gate e autofix di sicurezza (`security/`), release (`release-notes.sh`, `rebuild-check.sh`, `smoke-stack.sh`, `verify-images.sh`).
 - pnpm workspace unico alla radice (`pnpm-lock.yaml`); versione di pnpm solo dal campo `packageManager`.
+- TypeScript 7 (`tsc` compila anche il backend, senza Nest CLI) e oxlint: regole comuni in `oxlintrc.base.json`, elencate una per una; quelle React in `apps/frontend-admin/.oxlintrc.json`. Non aggiungere pacchetti che richiedono l'API JavaScript di TypeScript 6 (typescript-eslint, `@nestjs/cli`).
 
 ## Comandi
 
