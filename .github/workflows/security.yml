@@ -1,9 +1,9 @@
 name: Sicurezza
 # Controlli sul sorgente a ogni PR, in merge queue e su push su main, piu' un giro
-# giornaliero (nuovi advisory su dipendenze invariate). I job possono diventare required
-# check del ruleset di main (oggi e' richiesto `tests`): l'auto-merge di Dependabot li aspetta.
-# Diversamente da ComunicaPA anche trivy-image gira sulle PR: finche' non c'e' una merge
-# queue la PR e' l'unico punto in cui le immagini vengono scansionate prima del merge.
+# giornaliero (nuovi advisory su dipendenze invariate). I job su PR sono required check del
+# ruleset di main: senza il loro esito la PR non entra in coda e la coda non fa il merge.
+# Diversamente da ComunicaPA anche trivy-image gira gia' sulle PR: una CVE si vede prima
+# dell'ingresso in coda.
 on:
   push:
     branches: [main]

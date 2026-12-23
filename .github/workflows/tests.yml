@@ -1,7 +1,7 @@
 name: tests
 
-# Tutti i job su ogni PR verso main e in merge queue (nessuno saltato sulle PR: finche'
-# non c'e' una merge queue, la PR e' l'unico punto in cui i test girano prima del merge).
+# Tutti i job su ogni PR verso main e in merge queue: sulla PR per l'esito prima di
+# accodarla, in coda sul commit gia' unito a main, quello che ci arriva davvero.
 # Niente push su main: il commit che arriva su main e' quello gia' testato.
 # Check richiesto dal ruleset di main: `tests` (job aggregatore in fondo).
 on:

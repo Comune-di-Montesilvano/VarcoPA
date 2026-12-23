@@ -147,7 +147,9 @@ jobs:
           for n in $(jq -r '.requeue[]' "$W/queue-actions.json"); do
             if [ "$DRY_RUN" = "true" ]; then
               echo "dry-run: #$n da rimettere in coda"
-            elif gh pr merge "$n" -R "$REPO"; then
+            # Con l'auto-merge gia' attivo `gh pr merge N` esce 0 senza accodare (ComunicaPA #535):
+            # disattiva (se attivo) e riattiva.
+            elif { gh pr merge "$n" -R "$REPO" --disable-auto || true; } && gh pr merge "$n" -R "$REPO" --auto; then
               queued=$(jq -c --argjson n "$n" '. + [$n]' <<< "$queued")
             else
               echo "::warning::#$n non rimessa in coda"
@@ -255,7 +257,7 @@ jobs:
             --message "fix(deps): correzioni di sicurezza $date"
           url=$(gh pr create -R "$REPO" --base main --head "$branch" \
             --title "fix(deps): correzioni di sicurezza $date" --body "$body"$'\n\n'"$markers")
-          gh pr merge --auto --squash "$url"
+          gh pr merge --auto "$url"
           echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$REPLACE" ]; then
             gh pr close "$REPLACE" -R "$REPO" --delete-branch --comment "Sostituita da $url (nuove correzioni di sicurezza): chiusa da \`security-autofix.yml\`."
@@ -292,7 +294,7 @@ jobs:
             body=$(node -e 'console.log(require(process.argv[1]).prBody)' "$PWD/$W/one.json")
             url=$(gh pr create -R "$REPO" --base main --head "$branch" \
               --title "fix(deps): correzione di sicurezza $pkg $ver" --body "$body"$'\n\n'"<!-- autofix-fix $pkg@$ver -->")
-            gh pr merge --auto --squash "$url"
+            gh pr merge --auto "$url"
             echo "PR: $url" >> "$GITHUB_STEP_SUMMARY"
           done 3< "$W/split.txt"
           if [ -n "$REPLACE" ]; then
