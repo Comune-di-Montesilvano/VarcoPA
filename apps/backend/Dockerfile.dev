@@ -3,8 +3,8 @@ RUN apk add --no-cache tzdata
 ENV TZ=Europe/Rome
 WORKDIR /app
 # corepack dal tarball del registry npm, verificato con sha256 (niente `npm install` senza hash).
-ADD --checksum=sha256:9128cfe26aee0c99f4fc68c15c6b8b12309a68be0de2c012cdfea2a463cb722f \
-    https://registry.npmjs.org/corepack/-/corepack-0.36.0.tgz /tmp/corepack.tgz
+ADD --checksum=sha256:6d6d915f2ff791d251248003ba839842735be525adec278f7058755c51f5ef60 \
+    https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz /tmp/corepack.tgz
 RUN mkdir -p /usr/local/lib/node_modules/corepack \
     && tar -xzf /tmp/corepack.tgz --strip-components=1 -C /usr/local/lib/node_modules/corepack \
     && rm /tmp/corepack.tgz \
