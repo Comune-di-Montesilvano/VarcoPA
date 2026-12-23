@@ -9,6 +9,7 @@ Istruzioni per chi sviluppa su VarcoPA (persone e agenti). Disegno: `docs/superp
 - `e2e/`: Playwright sullo stack di produzione di prova (`e2e/run.sh`).
 - `scripts/`: confronto con il legacy (`compare/`), vincoli del compose (`ci/`), gate e autofix di sicurezza (`security/`), release (`release-notes.sh`, `rebuild-check.sh`, `smoke-stack.sh`, `verify-images.sh`).
 - pnpm workspace unico alla radice (`pnpm-lock.yaml`); versione di pnpm solo dal campo `packageManager`.
+- TypeScript 7 e 6 affiancati: `tsc` è il 7 (`@typescript/native`, alias di `typescript`); `import 'typescript'` dà il 6 (`@typescript/typescript6`, binario `tsc6`), che serve a typescript-eslint e a `nest build` finché non supportano l'API del 7.
 
 ## Comandi
 
