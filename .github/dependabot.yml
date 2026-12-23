@@ -59,8 +59,8 @@ updates:
 
   # Immagini di terze parti nel compose di produzione (postgres, redis) e nell'overlay e2e
   # (nginx di prova, stesso digest del runtime di frontend-admin): digest fissato, aggiornato
-  # qui. I service di tests.yml (integration) vanno allineati a mano: lo step "Immagini dei
-  # service allineate" di tests.yml fallisce se differiscono da docker-compose.yml.
+  # qui. I service di tests.yml (integration) leggono le immagini da docker-compose.yml (job
+  # service-images): nessun allineamento a mano.
   - package-ecosystem: "docker-compose"
     directories:
       - "/"
