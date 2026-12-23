@@ -1,0 +1,97 @@
+name: Rimessa in coda PR verdi
+# Rete di sicurezza per l'auto-merge (da ComunicaPA): GitHub a volte non accoda nella merge
+# queue una PR con auto-merge attivo se lo si e' attivato prima che i check partissero, come
+# fanno i bot (dependabot-automerge.yml, security-autofix.yml). Visto in ComunicaPA sulla #530:
+# check verdi, mergeStateStatus CLEAN, mai accodata.
+# Qui: ogni PR aperta con auto-merge attivo, check verdi, CLEAN e fuori coda viene accodata
+# disattivando e riattivando l'auto-merge (`gh pr merge N` da solo con l'auto-merge gia' attivo
+# esce 0 senza accodare). Logica: queueActions in scripts/security/autofix.mjs, max
+# MAX_QUEUE_FAILURES uscite dalla coda per check falliti. PR senza auto-merge (es. major
+# Dependabot lasciate a revisione manuale) non vengono mai toccate.
+# Token GitHub App: un'accodata fatta con GITHUB_TOKEN non farebbe partire i workflow
+# merge_group e la coda resterebbe ferma. Nessun checkout del codice della PR: gira sempre su
+# main (workflow_run/schedule) e legge solo metadati via API.
+on:
+  # Fine dei check di una PR: il momento in cui la PR diventa verde.
+  workflow_run:
+    workflows: [tests, Sicurezza]
+    types: [completed]
+  # Fallback se un evento si perde.
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requeue-green-prs
+  cancel-in-progress: false
+
+jobs:
+  requeue:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Traffico in uscita registrato (audit, non bloccato): host contattati nel log del
+      # post-step e nella pagina insights StepSecurity della run.
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/security
+
+      - name: Token GitHub App
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          # Accodare una PR = merge: contents/pull-requests, workflows per le PR Dependabot
+          # github-actions che toccano .github/workflows/.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Accoda le PR verdi in auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP"
+          gh api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: OPEN, first: 100) {
+                  nodes {
+                    number headRefName mergeStateStatus
+                    autoMergeRequest { enabledAt }
+                    mergeQueueEntry { state }
+                    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+                    timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT], first: 20) {
+                      nodes { ... on RemovedFromMergeQueueEvent { reason } }
+                    }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequests.nodes' > "$W/prs.json"
+          W="$W" node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { queueActions } from "./scripts/security/autofix.mjs";
+            const W = process.env.W;
+            const r = queueActions(JSON.parse(readFileSync(`${W}/prs.json`, "utf8")), { prefixes: null, requireAutoMerge: true });
+            writeFileSync(`${W}/actions.json`, JSON.stringify(r));
+            console.log(`in coda: ${r.queued.join(", ") || "nessuna"}; da accodare: ${r.requeue.join(", ") || "nessuna"}`);
+          '
+          for n in $(jq -r '.requeue[]' "$W/actions.json"); do
+            if gh pr merge "$n" -R "$REPO" --disable-auto && gh pr merge "$n" -R "$REPO" --auto; then
+              echo "::notice::#$n accodata nella merge queue (auto-merge attivo ma fuori coda)"
+            else
+              echo "::warning::#$n non accodata"
+            fi
+          done

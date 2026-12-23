@@ -52,9 +52,15 @@ export const MAX_QUEUE_FAILURES = 1;
  * `queued` = gia' in coda, `requeue` = check verdi, mergeabili ma fuori coda (auto-merge attivo
  * che non le accoda, visto su #535), al massimo MAX_QUEUE_FAILURES uscite per check falliti
  * (una ripetizione per gli e2e instabili).
+ * Opzioni: `prefixes` (branch considerati; null = tutti), `requireAutoMerge` (solo PR con
+ * auto-merge attivo, `autoMergeRequest` non null: chi l'ha attivato vuole il merge a check verdi;
+ * le PR lasciate a revisione manuale, es. major Dependabot, non lo hanno). Usate da
+ * `requeue-green-prs.yml` per tutte le PR in auto-merge.
  */
-export function queueActions(prs) {
-  const autofix = prs.filter((p) => p.headRefName?.startsWith('security-autofix/'));
+export function queueActions(prs, { prefixes = ['security-autofix/'], requireAutoMerge = false } = {}) {
+  const autofix = prs
+    .filter((p) => !prefixes || prefixes.some((pre) => p.headRefName?.startsWith(pre)))
+    .filter((p) => !requireAutoMerge || p.autoMergeRequest);
   const queued = autofix.filter((p) => p.mergeQueueEntry).map((p) => p.number);
   const requeue = autofix
     .filter((p) => !p.mergeQueueEntry && p.mergeStateStatus === 'CLEAN')
