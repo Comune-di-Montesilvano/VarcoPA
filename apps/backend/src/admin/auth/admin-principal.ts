@@ -12,7 +12,7 @@ export function isAdminRole(v: unknown): v is AdminRole {
 }
 
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
+  // oxlint-disable-next-line typescript/no-namespace
   namespace Express {
     interface Request {
       /** Utente admin autenticato, impostato da AdminAuthGuard. */

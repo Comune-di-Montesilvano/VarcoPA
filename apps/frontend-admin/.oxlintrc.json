@@ -1,0 +1,41 @@
+// Regole React: rules of hooks e React Compiler, tranne set-state-in-effect che vieterebbe il
+// caricamento dati con setState nell'effect. no-console: mai stampare corpi di risposta.
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "extends": [
+    "../../oxlintrc.base.json"
+  ],
+  "plugins": [
+    "typescript",
+    "react"
+  ],
+  "env": {
+    "browser": true
+  },
+  "ignorePatterns": [
+    "dist",
+    "coverage"
+  ],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "react/static-components": "error",
+    "react/use-memo": "error",
+    "react/preserve-manual-memoization": "error",
+    "react/incompatible-library": "warn",
+    "react/immutability": "error",
+    "react/globals": "error",
+    "react/refs": "error",
+    "react/error-boundaries": "error",
+    "react/purity": "error",
+    "react/set-state-in-render": "error",
+    "react/unsupported-syntax": "warn",
+    "react/only-export-components": [
+      "warn",
+      {
+        "allowConstantExport": true
+      }
+    ],
+    "no-console": "error"
+  }
+}
