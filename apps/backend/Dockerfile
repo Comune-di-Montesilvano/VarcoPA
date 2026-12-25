@@ -2,7 +2,7 @@
 # Immagine di produzione del backend: la usano sia `backend` (ROLE=api, default)
 # sia `worker` (ROLE=worker) in docker-compose.yml. Per lo sviluppo: Dockerfile.dev.
 # ── Build ─────────────────────────────────────────────────────────────────────
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 # corepack dal tarball del registry npm, verificato con sha256 (niente `npm install` senza hash).
 ADD --checksum=sha256:6d6d915f2ff791d251248003ba839842735be525adec278f7058755c51f5ef60 \
     https://registry.npmjs.org/corepack/-/corepack-0.37.0.tgz /tmp/corepack.tgz
@@ -35,7 +35,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 
 # ── Runtime ───────────────────────────────────────────────────────────────────
 # Stessa base per digest (Node 26, OpenSSL >= 3.5 per ML-KEM, spec §5.4.1).
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 # PKG_REFRESH (data del giorno, passata dalla pipeline di rilascio) invalida la
 # cache del layer: senza, `apk upgrade` resterebbe congelato e le patch Alpine
 # non entrerebbero finche' l'immagine base non viene ripubblicata.
