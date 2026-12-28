@@ -62,7 +62,7 @@ jobs:
       # docker build). Gli endpoint dell'infrastruttura Actions sono consentiti dall'agent.
       # Release fallita per "blocked" → host nel log del post-step harden-runner o nella
       # pagina insights della run: aggiungerlo qui se legittimo.
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           # Dal controllo cause: registry, Trivy (binario da get.trivy.dev → GitHub releases,
@@ -223,7 +223,7 @@ jobs:
       # docker build). Gli endpoint dell'infrastruttura Actions sono consentiti dall'agent.
       # Release fallita per "blocked" → host nel log del post-step harden-runner o nella
       # pagina insights della run: aggiungerlo qui se legittimo.
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -454,7 +454,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -531,7 +531,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           # Allowlist di smoke (stack, nginx di prova e alpine dell'LDAP di prova da Docker
@@ -623,7 +623,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -668,7 +668,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
