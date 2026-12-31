@@ -196,7 +196,7 @@ importers:
     dependencies:
       '@nestjs/bullmq':
         specifier: ^12.1.0
-        version: 12.1.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(bullmq@6.9.0(ioredis@6.2.0)(pg@8.23.1))
+        version: 12.1.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(bullmq@6.9.1(ioredis@6.2.0)(pg@8.23.1))
       '@nestjs/common':
         specifier: ^12.7.6
         version: 12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -210,8 +210,8 @@ importers:
         specifier: ^12.7.6
         version: 12.7.6(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(rxjs@7.8.2)
       bullmq:
-        specifier: ^6.9.0
-        version: 6.9.0(ioredis@6.2.0)(pg@8.23.1)
+        specifier: ^6.9.1
+        version: 6.9.1(ioredis@6.2.0)(pg@8.23.1)
       class-transformer:
         specifier: ^0.5.1
         version: 0.5.1
@@ -1249,8 +1249,8 @@ packages:
     resolution: {integrity: sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==}
     engines: {node: '>=18'}
 
-  bullmq@6.9.0:
-    resolution: {integrity: sha512-35XNWLoMXQkORu/LXpVGjHzs/TMkCNaDtYgg2rEguPQLgRLTEIYmZCZ7iih4Mrj1PQwHDrULER6MVrjnJRDOLg==}
+  bullmq@6.9.1:
+    resolution: {integrity: sha512-ns6HMRJWsoioGb+MAZ3B8HXxZSv1jpHhmf4fHIyIfFPoshk2bo36qs6UqIM7JKK+yyscjHRxROL5KiP5VGWYCw==}
     engines: {node: '>=14.18.0'}
     peerDependencies:
       bullmq-otel: '>=2.0.0'
@@ -2551,12 +2551,12 @@ snapshots:
       '@nestjs/core': 12.7.6(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/platform-express@12.7.6)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       tslib: 2.9.1
 
-  '@nestjs/bullmq@12.1.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(bullmq@6.9.0(ioredis@6.2.0)(pg@8.23.1))':
+  '@nestjs/bullmq@12.1.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(bullmq@6.9.1(ioredis@6.2.0)(pg@8.23.1))':
     dependencies:
       '@nestjs/bull-shared': 12.1.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)
       '@nestjs/common': 12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/core': 12.7.6(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/platform-express@12.7.6)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      bullmq: 6.9.0(ioredis@6.2.0)(pg@8.23.1)
+      bullmq: 6.9.1(ioredis@6.2.0)(pg@8.23.1)
       tslib: 2.9.1
 
   '@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
@@ -3101,7 +3101,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  bullmq@6.9.0(ioredis@6.2.0)(pg@8.23.1):
+  bullmq@6.9.1(ioredis@6.2.0)(pg@8.23.1):
     dependencies:
       cron-parser: 5.10.7
       msgpackr: 2.1.4
