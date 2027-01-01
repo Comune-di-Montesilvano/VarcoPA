@@ -78,6 +78,14 @@ test('queueActions: solo branch security-autofix/*', () => {
   assert.deepEqual(queueActions([qpr({ headRefName: 'dependabot/npm_and_yarn/x' })]), { queued: [], requeue: [] });
 });
 
+test('queueActions con prefixes null + requireAutoMerge: ogni branch, solo PR in auto-merge', () => {
+  const opts = { prefixes: null, requireAutoMerge: true };
+  const lockfile = qpr({ number: 530, headRefName: 'deps/lockfile-refresh', autoMergeRequest: { enabledAt: 'x' } });
+  const manual = qpr({ number: 9, headRefName: 'dependabot/npm_and_yarn/major', autoMergeRequest: null });
+  const queuedPr = qpr({ number: 11, headRefName: 'fix/x', autoMergeRequest: { enabledAt: 'x' }, mergeQueueEntry: { state: 'QUEUED' } });
+  assert.deepEqual(queueActions([lockfile, manual, queuedPr], opts), { queued: [11], requeue: [530] });
+});
+
 test('single con check falliti → split subito', () => {
   const pr = { number: 1, mode: 'single', createdAt: h(1), failedChecks: true };
   assert.equal(nextMode({ openPrs: [pr], now }).mode, 'split');
